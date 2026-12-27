@@ -40,6 +40,11 @@ sgdisk -n1:2048:+1M   -t1:EF02 -c1:BIOS \
        -n2:0:+200M    -t2:EF00 -c2:RIGEFI \
        -n3:0:+256M    -t3:0700 -c3:RIGCONF \
        -n4:0:0        -t4:8300 -c4:rigroot "$IMG"
+# เมนบอร์ดเก่า/บอร์ดขุดโหมด Legacy บางรุ่นไม่บูต USB ถ้า MBR ไม่มีพาร์ทิชัน "active" → ติดป้ายที่ protective MBR
+# (pmbr_boot) + ป้าย Legacy BIOS bootable ที่ root · เครื่องที่บูตได้อยู่แล้วไม่มีผลอะไร
+parted -s "$IMG" disk_set pmbr_boot on
+sgdisk -A 4:set:2 "$IMG" >/dev/null
+echo "--- MBR (ต้องเห็น * ที่ boot) ---"; fdisk -l -t dos "$IMG" | tail -n 3 || true
 LOOP=$(losetup --show -fP "$IMG")
 udevadm settle || true
 mkfs.vfat -F32 -n RIGEFI  "${LOOP}p2" >/dev/null
