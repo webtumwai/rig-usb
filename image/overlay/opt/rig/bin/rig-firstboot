@@ -6,7 +6,7 @@ src=$(findmnt -no SOURCE /)
 disk=/dev/$(lsblk -no PKNAME "$src" | head -n1)
 part=$(cat "/sys/class/block/$(basename "$src")/partition" 2>/dev/null || echo 4)
 say "root $src on $disk (partition $part)"
-sgdisk -e "$disk" >/dev/null 2>&1 || true          # move GPT backup header to the real end of the drive
+# แฟลชเป็น MBR (ไม่ใช้ sgdisk: กับดิสก์ MBR มันจะแปลงเป็น GPT)
 partprobe "$disk" 2>/dev/null || true
 if growpart "$disk" "$part"; then
   resize2fs "$src" && say "root grown: $(df -h / | awk 'NR==2{print $2}')"

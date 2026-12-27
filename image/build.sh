@@ -3,11 +3,10 @@
 #
 #   sudo image/build.sh            → out/rig-usb.img
 #
-# โครงแฟลชไดร์ฟ (GPT · บูตได้ทั้ง UEFI และ BIOS แบบเก่า):
-#   p1  1 MB     BIOS boot  (GRUB สำหรับเมนบอร์ดเก่า/Legacy)
-#   p2  200 MB   RIGEFI     FAT32 (UEFI · Secure Boot ผ่าน shim ของ Ubuntu)
-#   p3  256 MB   RIGCONF    FAT32 → เสียบเข้า Windows เห็นไดรฟ์นี้ แก้ค่าตั้งได้
-#   p4  ที่เหลือ   rigroot    ext4 ระบบ Ubuntu (บูตครั้งแรกขยายเต็มแฟลชเอง)
+# โครงแฟลชไดร์ฟ (MBR แบบเดียวกับ HiveOS — บอร์ดขุดรุ่นเก่า เช่น BTC79X5 บูต GPT จาก USB ไม่ได้):
+#   p1  256 MB   RIGCONF    FAT32 type 0c → เสียบเข้า Windows เห็นไดรฟ์นี้ แก้ค่าตั้งได้ (ต้องเป็นพาร์ทิชันแรก)
+#   p2  200 MB   RIGEFI     FAT32 type ef (UEFI · Secure Boot ผ่าน shim ของ Ubuntu)
+#   p3  ที่เหลือ   rigroot    ext4 (active) ระบบ Ubuntu · GRUB Legacy อยู่ในช่องว่างหลัง MBR · บูตแรกขยายเต็มแฟลช
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -35,27 +34,24 @@ rm -f "$IMG"
 
 say "สร้างไฟล์ image ${SIZE_MB} MB + พาร์ทิชัน"
 truncate -s "${SIZE_MB}M" "$IMG"
-sgdisk -Z "$IMG" >/dev/null
-sgdisk -n1:2048:+1M   -t1:EF02 -c1:BIOS \
-       -n2:0:+200M    -t2:EF00 -c2:RIGEFI \
-       -n3:0:+256M    -t3:0700 -c3:RIGCONF \
-       -n4:0:0        -t4:8300 -c4:rigroot "$IMG"
-# เมนบอร์ดเก่า/บอร์ดขุดโหมด Legacy บางรุ่นไม่บูต USB ถ้า MBR ไม่มีพาร์ทิชัน "active" → ติดป้ายที่ protective MBR
-# (pmbr_boot) + ป้าย Legacy BIOS bootable ที่ root · เครื่องที่บูตได้อยู่แล้วไม่มีผลอะไร
-parted -s "$IMG" disk_set pmbr_boot on
-sgdisk -A 4:set:2 "$IMG" >/dev/null
-echo "--- MBR (ต้องเห็น * ที่ boot) ---"; fdisk -l -t dos "$IMG" | tail -n 3 || true
+sfdisk -q "$IMG" <<'EOF'
+label: dos
+start=1MiB, size=256MiB, type=c
+size=200MiB, type=ef
+type=83, bootable
+EOF
+echo "--- ตารางพาร์ทิชัน (MBR · root ต้องมี * active) ---"; fdisk -l "$IMG" | tail -n 4
 LOOP=$(losetup --show -fP "$IMG")
 udevadm settle || true
 mkfs.vfat -F32 -n RIGEFI  "${LOOP}p2" >/dev/null
-mkfs.vfat -F32 -n RIGCONF "${LOOP}p3" >/dev/null
-mkfs.ext4 -q -L rigroot -m 1 "${LOOP}p4"
-ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p4")
+mkfs.vfat -F32 -n RIGCONF "${LOOP}p1" >/dev/null
+mkfs.ext4 -q -L rigroot -m 1 "${LOOP}p3"
+ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p3")
 EFI_UUID=$(blkid -s UUID -o value "${LOOP}p2")
-CONF_UUID=$(blkid -s UUID -o value "${LOOP}p3")
+CONF_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 
 mkdir -p "$R"
-mount -o noatime "${LOOP}p4" "$R"
+mount -o noatime "${LOOP}p3" "$R"
 
 say "debootstrap Ubuntu $SUITE"
 debootstrap --arch=amd64 --variant=minbase --components=main,restricted,universe,multiverse \
@@ -63,7 +59,7 @@ debootstrap --arch=amd64 --variant=minbase --components=main,restricted,universe
 
 mkdir -p "$R/boot/efi" "$R/rigconf"
 mount "${LOOP}p2" "$R/boot/efi"
-mount -o iocharset=utf8,shortname=mixed "${LOOP}p3" "$R/rigconf"
+mount -o iocharset=utf8,shortname=mixed "${LOOP}p1" "$R/rigconf"
 for m in dev dev/pts proc sys run; do mount --bind "/$m" "$R/$m"; done
 
 cat > "$R/etc/apt/sources.list" <<EOF
@@ -218,7 +214,7 @@ fstrim -v "$R" || true
 
 for m in boot/efi rigconf dev/pts dev proc sys run; do umount "$R/$m"; done
 umount "$R"
-e2fsck -fy "${LOOP}p4" >/dev/null || true
+e2fsck -fy "${LOOP}p3" >/dev/null || true
 losetup -d "$LOOP"; LOOP=""
 say "เสร็จ: $IMG"
 ls -lsh "$IMG"

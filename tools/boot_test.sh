@@ -15,7 +15,7 @@ truncate -s +2G "$IMG"          # จำลองแฟลชที่ใหญ�
 # ตั้งรหัสผ่านทดสอบลง RIGCONF เหมือนผู้ใช้แก้จาก Windows
 LOOP=$(losetup --show -fP "$IMG")
 mkdir -p /mnt/rigconf-test
-mount "${LOOP}p3" /mnt/rigconf-test
+mount "${LOOP}p1" /mnt/rigconf-test
 sed -i 's/^WEB_PASSWORD=.*/WEB_PASSWORD="citest"/' /mnt/rigconf-test/dashboard.conf
 sed -i 's/^WORKER_NAME=.*/WORKER_NAME="ci-rig"/' /mnt/rigconf-test/hive-config/rig.conf || true
 ls -la /mnt/rigconf-test /mnt/rigconf-test/hive-config
