@@ -31,7 +31,10 @@ PW_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # ไม่มี l/1/o/0 อ�
 
 
 def log(msg: str) -> None:
-    print(f"[rig-setup] {msg}", flush=True)
+    try:
+        print(f"[rig-setup] {msg}", flush=True)
+    except UnicodeEncodeError:  # คอนโซลที่ไม่รองรับภาษาไทย
+        print(f"[rig-setup] {msg}".encode("ascii", "replace").decode(), flush=True)
 
 
 def ensure_defaults() -> None:

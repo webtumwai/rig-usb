@@ -168,7 +168,7 @@
         <label>Hashrate ขั้นต่ำ<span class="inline"><input name="wd_minhash" type="number" step="any" min="0"><select name="wd_minhash_unit"><option>H</option><option>kH</option><option>MH</option><option>GH</option></select></span></label>
         <label>รีสตาร์ท miner หลังจาก (นาที) <small>WD_MINER</small><input name="WD_MINER" type="number" min="0"></label>
         <label>รีบูตเครื่องหลังจาก (นาที) <small>WD_REBOOT</small><input name="WD_REBOOT" type="number" min="0"></label>
-        <label class="check"><input type="checkbox" name="wd_reboot_enabled"> อนุญาตให้รีบูต<span class="win-only">&nbsp;Windows</span><span class="linux-only">เครื่อง</span></label>
+        <label class="check"><input type="checkbox" name="wd_reboot_enabled"> <span class="win-only">อนุญาตให้รีบูต Windows</span><span class="linux-only">อนุญาตให้รีบูตเครื่อง</span></label>
         <label>อุณหภูมิวิกฤต °C (หยุดขุด) <small>CRITICAL_TEMP</small><input name="CRITICAL_TEMP" type="number" min="0"></label>
         <label class="check wide linux-only"><input type="checkbox" name="AF_ENABLED"> Autofan — ปรับพัดลมตามอุณหภูมิเป้าหมายเอง (แบบ HiveOS)</label>
         <label class="linux-only">อุณหภูมิเป้าหมาย °C <small>TARGET_TEMP</small><input name="TARGET_TEMP" type="number" min="30" max="90"></label>
@@ -205,7 +205,7 @@
         <label class="check wide"><input type="checkbox" name="autostart_miner"> เริ่มขุดอัตโนมัติเมื่อเปิดโปรแกรม</label>
         <label class="check wide"><input type="checkbox" name="apply_oc_on_start"> ใช้ค่า OC ทุกครั้งที่เริ่มขุด</label>
         <label class="check wide win-only"><input type="checkbox" name="lan"> เปิดให้เข้าจากมือถือ/เครื่องอื่นใน LAN</label>
-        <label>รหัสผ่านเว็บ <span class="win-only">(จำเป็นเมื่อเปิด LAN)</span><span class="linux-only">(บันทึกลง dashboard.conf บนแฟลชด้วย)</span><input name="web_password" type="password" autocomplete="new-password"></label>
+        <label><span class="win-only">รหัสผ่านเว็บ (จำเป็นเมื่อเปิด LAN)</span><span class="linux-only">รหัสผ่านเว็บ (บันทึกลง dashboard.conf บนแฟลชด้วย)</span><input name="web_password" type="password" autocomplete="new-password"></label>
         <div class="wide row"><button class="btn green" type="submit">บันทึก</button></div>
       </form>
     </div>
