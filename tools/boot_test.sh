@@ -5,6 +5,8 @@
 set -euo pipefail
 SRC=$1; MODE=$2; DIR=$3
 mkdir -p "$DIR"
+# ผลทดสอบให้ผู้ใช้ปกติ (playwright) เขียนต่อได้
+trap 'chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$DIR" 2>/dev/null || true' EXIT
 IMG=$DIR/test.img
 cp --sparse=always "$SRC" "$IMG"
 truncate -s +2G "$IMG"          # จำลองแฟลชที่ใหญ่กว่า image → บูตแรกต้องขยาย root เอง
@@ -45,8 +47,7 @@ for i in $(seq 1 120); do
   sleep 5
 done
 echo "รอ console วาดจอ"; sleep 20
-echo "screendump $DIR/console.ppm" | socat - UNIX-CONNECT:"$DIR/mon.sock" >/dev/null || true
-sleep 2
+(echo "screendump $DIR/console.ppm"; sleep 3) | socat - UNIX-CONNECT:"$DIR/mon.sock" >/dev/null || true
 [ -f "$DIR/console.ppm" ] && pnmtopng "$DIR/console.ppm" > "$DIR/console.png" && rm "$DIR/console.ppm"
 
 # ตรวจ: ไม่มีรหัสผ่าน = ต้องถูกปฏิเสธ
