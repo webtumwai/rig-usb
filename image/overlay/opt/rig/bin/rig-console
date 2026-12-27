@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Status screen on the rig's monitor (tty1). English/ASCII only: the Linux text console has no Thai font."""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+INFO = "/run/rig/info.json"
+ESC = "\033["
+B, DIM, R, G, Y, C, RST = ESC + "1m", ESC + "2m", ESC + "31m", ESC + "32m", ESC + "33m", ESC + "36m", ESC + "0m"
+ASCII = re.compile(r"[^\x20-\x7e]")
+
+
+def info():
+    try:
+        with open(INFO) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def get(port, path, timeout=3):
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def ips():
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True,
+                             text=True, timeout=3).stdout
+        return re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", out)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def fmt_hash(h):
+    h = float(h or 0)
+    for unit in ("H/s", "kH/s", "MH/s", "GH/s"):
+        if h < 1000:
+            return f"{h:.2f} {unit}"
+        h /= 1000
+    return f"{h:.2f} TH/s"
+
+
+def dur(s):
+    s = int(s or 0)
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    return (f"{d}d " if d else "") + f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def n(v, suffix=""):
+    return "-" if not isinstance(v, (int, float)) else f"{v:.0f}{suffix}"
+
+
+def screen():
+    cols = shutil.get_terminal_size((80, 25)).columns
+    inf = info()
+    port = inf.get("port", 8080)
+    lines = []
+    add = lines.append
+    add(f"{B}{C}{'=' * 22} RIG USB  -  Ubuntu + NVIDIA miner {'=' * 22}{RST}")
+    addrs = ips()
+    if addrs:
+        add(f"  Web page : {B}{G}" + "   ".join(f"http://{a}:{port}" for a in addrs) + RST)
+    else:
+        add(f"  Web page : {R}{B}NO NETWORK - plug in the LAN cable (router must give DHCP){RST}")
+    add(f"  Login    : any user name  /  password: {B}{Y}{inf.get('password', '?')}{RST}"
+        f"   {DIM}(change it in dashboard.conf on the RIGCONF drive){RST}")
+    try:
+        s = get(port, "/api/state")
+    except Exception as e:  # noqa: BLE001
+        add("")
+        add(f"  {Y}Dashboard is starting... ({ASCII.sub('', str(e))[:60]}){RST}")
+        return lines
+    rig, st, mi = s["rig"], s["stats"], s["miner"]
+    add(f"  Worker   : {B}{ASCII.sub('?', rig.get('worker', ''))}{RST}   host {rig.get('hostname', '')}"
+        f"   up {dur(rig.get('uptime'))}")
+    fs = s.get("fs") or {}
+    if mi["running"]:
+        state = f"{G}{B}MINING{RST} {dur(time.time() - (mi.get('started_at') or time.time()))}"
+    elif mi.get("critical_stop"):
+        state = f"{R}{B}STOPPED - GPU too hot (CRITICAL_TEMP){RST}"
+    elif not fs:
+        state = f"{Y}{B}NO FLIGHT SHEET - open the web page to set one{RST}"
+    else:
+        state = f"{Y}{B}STOPPED{RST}"
+    algo = st.get("algo") or fs.get("algo") or ""
+    pool = st.get("pool") or fs.get("pool") or ""
+    add(f"  Status   : {state}   {ASCII.sub('', algo)} @ {ASCII.sub('', pool)}"[: cols + 40])
+    add(f"  Total    : {B}{fmt_hash(st.get('total'))}{RST}   shares A {st.get('accepted', 0)} / R {st.get('rejected', 0)}"
+        f"   power {s.get('power', 0):.0f} W   restarts {mi.get('restarts', 0)}")
+    add("")
+    gpus = s.get("gpus") or []
+    if not gpus:
+        add(f"  {R}No NVIDIA GPU found (driver not loaded / no card / riser problem){RST}")
+    else:
+        add(f"  {DIM}GPU  Name                       Temp   Fan   Power      Core   Mem    Hashrate{RST}")
+        for g in gpus:
+            t = g.get("temperature_gpu")
+            tc = R if isinstance(t, (int, float)) and t >= 80 else (Y if isinstance(t, (int, float)) and t >= 70 else G)
+            name = ASCII.sub("", str(g.get("name", ""))).replace("NVIDIA ", "").replace("GeForce ", "")[:24]
+            add(f"  {g['index']:>3}  {name:<24}  {tc}{n(t, 'C'):>5}{RST}  {n(g.get('fan_speed'), '%'):>4}"
+                f"  {n(g.get('power_draw'), 'W'):>5}/{n(g.get('power_limit'), 'W'):<5}"
+                f"  {n(g.get('clocks_gr')):>5}  {n(g.get('clocks_mem')):>5}  {fmt_hash(g.get('hashrate')) if mi['running'] else '-':>12}")
+    try:
+        tail = get(port, "/api/log")[-6:]
+    except Exception:  # noqa: BLE001
+        tail = []
+    if tail:
+        add("")
+        add(f"  {DIM}--- miner log ---{RST}")
+        for l in tail:
+            add("  " + ASCII.sub("", l)[: cols - 3])
+    return lines
+
+
+def main():
+    sys.stdout.write(ESC + "?25l")  # hide cursor
+    while True:
+        try:
+            out = screen()
+        except Exception as e:  # noqa: BLE001
+            out = [f"rig-console error: {ASCII.sub('', str(e))}"]
+        out.append("")
+        out.append(f"  {DIM}{time.strftime('%Y-%m-%d %H:%M:%S')}   refresh 5 s   other consoles: Alt+F2 (login){RST}")
+        sys.stdout.write(ESC + "H" + ESC + "2J" + "\n".join(out) + "\n")
+        sys.stdout.flush()
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

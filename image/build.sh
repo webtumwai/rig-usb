@@ -1,0 +1,214 @@
+#!/bin/bash
+# สร้างไฟล์ rig-usb.img (Ubuntu 24.04 + NVIDIA + SRBMiner + Rig Dashboard) — รันบน Ubuntu ด้วย root (GitHub Actions)
+#
+#   sudo image/build.sh            → out/rig-usb.img
+#
+# โครงแฟลชไดร์ฟ (GPT · บูตได้ทั้ง UEFI และ BIOS แบบเก่า):
+#   p1  1 MB     BIOS boot  (GRUB สำหรับเมนบอร์ดเก่า/Legacy)
+#   p2  200 MB   RIGEFI     FAT32 (UEFI · Secure Boot ผ่าน shim ของ Ubuntu)
+#   p3  256 MB   RIGCONF    FAT32 → เสียบเข้า Windows เห็นไดรฟ์นี้ แก้ค่าตั้งได้
+#   p4  ที่เหลือ   rigroot    ext4 ระบบ Ubuntu (บูตครั้งแรกขยายเต็มแฟลชเอง)
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/.." && pwd)
+OUT=${OUT:-$REPO/out}
+IMG=$OUT/rig-usb.img
+SIZE_MB=${SIZE_MB:-7000}            # พอดีแฟลช 8 GB (ของจริงมัก ~7.4 GB)
+SUITE=noble
+MIRROR=${MIRROR:-http://archive.ubuntu.com/ubuntu}
+NV_BRANCHES=${NV_BRANCHES:-"580 570 575 550"}  # 580 = สายสุดท้ายที่ยังรองรับ GTX 10xx (Pascal) + RTX ทุกรุ่น
+R=/mnt/rigroot
+
+say() { echo -e "\n\033[1;36m==> $*\033[0m"; }
+
+cleanup() {
+  set +e
+  for m in boot/efi rigconf dev/pts dev proc sys run; do umount -l "$R/$m" 2>/dev/null; done
+  umount -l "$R" 2>/dev/null
+  [ -n "${LOOP:-}" ] && losetup -d "$LOOP" 2>/dev/null
+}
+trap cleanup EXIT
+
+mkdir -p "$OUT"
+rm -f "$IMG"
+
+say "สร้างไฟล์ image ${SIZE_MB} MB + พาร์ทิชัน"
+truncate -s "${SIZE_MB}M" "$IMG"
+sgdisk -Z "$IMG" >/dev/null
+sgdisk -n1:2048:+1M   -t1:EF02 -c1:BIOS \
+       -n2:0:+200M    -t2:EF00 -c2:RIGEFI \
+       -n3:0:+256M    -t3:0700 -c3:RIGCONF \
+       -n4:0:0        -t4:8300 -c4:rigroot "$IMG"
+LOOP=$(losetup --show -fP "$IMG")
+udevadm settle || true
+mkfs.vfat -F32 -n RIGEFI  "${LOOP}p2" >/dev/null
+mkfs.vfat -F32 -n RIGCONF "${LOOP}p3" >/dev/null
+mkfs.ext4 -q -L rigroot -m 1 "${LOOP}p4"
+ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p4")
+EFI_UUID=$(blkid -s UUID -o value "${LOOP}p2")
+CONF_UUID=$(blkid -s UUID -o value "${LOOP}p3")
+
+mkdir -p "$R"
+mount -o noatime "${LOOP}p4" "$R"
+
+say "debootstrap Ubuntu $SUITE"
+debootstrap --arch=amd64 --variant=minbase --components=main,restricted,universe,multiverse \
+  --include=systemd-sysv,udev,kmod,ca-certificates,gnupg "$SUITE" "$R" "$MIRROR"
+
+mkdir -p "$R/boot/efi" "$R/rigconf"
+mount "${LOOP}p2" "$R/boot/efi"
+mount "${LOOP}p3" "$R/rigconf"
+for m in dev dev/pts proc sys run; do mount --bind "/$m" "$R/$m"; done
+
+cat > "$R/etc/apt/sources.list" <<EOF
+deb $MIRROR $SUITE main restricted universe multiverse
+deb $MIRROR $SUITE-updates main restricted universe multiverse
+deb http://security.ubuntu.com/ubuntu $SUITE-security main restricted universe multiverse
+EOF
+# ห้าม service เริ่มทำงานใน chroot
+printf '#!/bin/sh\nexit 101\n' > "$R/usr/sbin/policy-rc.d"; chmod +x "$R/usr/sbin/policy-rc.d"
+echo "rig" > "$R/etc/hostname"
+printf '127.0.0.1 localhost\n127.0.1.1 rig\n::1 localhost ip6-localhost ip6-loopback\n' > "$R/etc/hosts"
+cat > "$R/etc/fstab" <<EOF
+UUID=$ROOT_UUID  /          ext4  noatime,commit=60,errors=remount-ro  0 1
+UUID=$EFI_UUID   /boot/efi  vfat  umask=0077,nofail,x-systemd.device-timeout=10  0 2
+UUID=$CONF_UUID  /rigconf   vfat  umask=0022,iocharset=utf8,shortname=mixed,flush,nofail,x-systemd.device-timeout=10  0 2
+tmpfs            /tmp       tmpfs defaults,nosuid,nodev,size=256m  0 0
+EOF
+
+in_chroot() { chroot "$R" /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 "$@"; }
+
+say "ติดตั้ง kernel + เครื่องมือระบบ"
+in_chroot apt-get update
+in_chroot apt-get install -y --no-install-recommends \
+  linux-generic-hwe-24.04 initramfs-tools linux-firmware \
+  grub-pc-bin grub-efi-amd64-bin grub-efi-amd64-signed shim-signed grub2-common \
+  systemd-timesyncd systemd-resolved iproute2 iputils-ping netbase \
+  openssh-server sudo python3 curl less nano htop pciutils usbutils lshw \
+  dosfstools e2fsprogs cloud-guest-utils gdisk parted tzdata kbd locales \
+  ocl-icd-libopencl1 lm-sensors
+
+KVER=$(ls "$R/lib/modules" | sort -V | tail -n1)
+say "kernel $KVER — หาไดรเวอร์ NVIDIA แบบคอมไพล์มาแล้ว (signed · ไม่ต้องใช้ DKMS)"
+NV=""
+for b in $NV_BRANCHES; do
+  if in_chroot apt-cache show "linux-modules-nvidia-$b-$KVER" >/dev/null 2>&1; then NV=$b; break; fi
+done
+[ -n "$NV" ] || { echo "ไม่พบ linux-modules-nvidia สำหรับ $KVER"; exit 1; }
+say "NVIDIA $NV"
+in_chroot apt-get install -y --no-install-recommends \
+  "linux-modules-nvidia-$NV-$KVER" "nvidia-kernel-common-$NV" "nvidia-utils-$NV" \
+  "libnvidia-compute-$NV" "nvidia-compute-utils-$NV" "libnvidia-cfg1-$NV"
+echo "$NV" > "$R/etc/rig-nvidia-branch"
+
+say "ผู้ใช้ / ภาษา / service"
+in_chroot sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+in_chroot locale-gen >/dev/null
+echo 'LANG=C.UTF-8' > "$R/etc/default/locale"
+in_chroot useradd -m -s /bin/bash -G sudo,video rig
+in_chroot passwd -l rig >/dev/null
+in_chroot passwd -l root >/dev/null
+
+cp -a "$HERE/overlay/." "$R/"
+chmod 0440 "$R/etc/sudoers.d/rig"
+chmod +x "$R/opt/rig/bin/"*
+mkdir -p "$R/opt/rig/miners" "$R/var/lib/rig"
+cp -a "$REPO/app" "$REPO/web" "$REPO/rigconf-defaults" "$R/opt/rig/"
+find "$R/opt/rig" -name '__pycache__' -prune -exec rm -rf {} +
+# ค่าเริ่มต้นวางลงพาร์ทิชัน RIGCONF เลย (เสียบเข้า Windows หลังเขียนแฟลชแล้วเห็นไฟล์ทันที)
+cp -r "$REPO/rigconf-defaults/." "$R/rigconf/"
+
+say "SRBMiner-Multi (Linux) ล่าสุด"
+REL=$(curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} \
+  https://api.github.com/repos/doktor83/SRBMiner-Multi/releases/latest)
+VER=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"])' <<<"$REL")
+URL=$(python3 -c 'import json,sys;a=json.load(sys.stdin)["assets"];print(next(x["browser_download_url"] for x in a if "Linux" in x["name"] and x["name"].endswith((".tar.gz",".tar.xz")) and not x["name"].startswith("srbminer_custom")))' <<<"$REL")
+MD5URL=$(python3 -c 'import json,sys;a=json.load(sys.stdin)["assets"];print(next((x["browser_download_url"] for x in a if "Linux" in x["name"] and x["name"].endswith(".md5")),""))' <<<"$REL")
+TMP=$(mktemp -d)
+curl -fsSL -o "$TMP/srb.tar" "$URL"
+if [ -n "$MD5URL" ]; then
+  WANT=$(curl -fsSL "$MD5URL" | awk '{print tolower($1)}')
+  GOT=$(md5sum "$TMP/srb.tar" | awk '{print $1}')
+  [ "$WANT" = "$GOT" ] || { echo "SRBMiner MD5 ไม่ตรง ($GOT != $WANT)"; exit 1; }
+  echo "MD5 OK $GOT"
+fi
+mkdir -p "$R/opt/rig/miners/srbminer-$VER"
+tar -xf "$TMP/srb.tar" -C "$R/opt/rig/miners/srbminer-$VER"
+EXE=$(find "$R/opt/rig/miners/srbminer-$VER" -name SRBMiner-MULTI -type f | head -n1)
+[ -n "$EXE" ] || { echo "ไม่พบ SRBMiner-MULTI ใน tar"; exit 1; }
+chmod 755 "$EXE"
+echo "SRBMiner $VER → ${EXE#$R}"
+
+say "เปิด/ปิด service"
+in_chroot systemctl enable systemd-networkd systemd-resolved systemd-timesyncd \
+  rig-firstboot.service rig-setup.service rig-dashboard.service rig-console.service
+in_chroot systemctl enable nvidia-persistenced.service || echo "nvidia-persistenced: static/ไม่มี (ข้าม)"
+in_chroot systemctl disable ssh.service ssh.socket 2>/dev/null || true   # usb_setup เปิดให้เมื่อตั้ง SSH_PASSWORD
+in_chroot systemctl mask systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer \
+  motd-news.timer e2scrub_reap.service 2>/dev/null || true
+in_chroot systemctl set-default multi-user.target
+ln -sf /usr/share/zoneinfo/Asia/Bangkok "$R/etc/localtime"; echo "Asia/Bangkok" > "$R/etc/timezone"
+cat > "$R/etc/issue" <<'EOF'
+Rig USB (Ubuntu \r) - \n  IP: \4
+Web dashboard: http://\4:8080   (status screen: Alt+F1)
+
+EOF
+
+say "GRUB (UEFI + BIOS)"
+KIMG=$(cd "$R/boot" && ls vmlinuz-* | sort -V | tail -n1)
+KINI=initrd.img-${KIMG#vmlinuz-}
+in_chroot update-initramfs -u -k "${KIMG#vmlinuz-}"
+CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 consoleblank=0 pcie_aspm=off fsck.repair=yes console=ttyS0,115200 console=tty0"
+mkdir -p "$R/boot/grub"
+cat > "$R/boot/grub/grub.cfg" <<EOF
+set timeout=3
+set default=0
+insmod part_gpt
+insmod ext2
+search --no-floppy --fs-uuid --set=root $ROOT_UUID
+if loadfont unicode ; then set gfxmode=auto ; insmod all_video ; terminal_output gfxterm ; fi
+menuentry "Rig USB - mine" {
+  linux /boot/$KIMG $CMDLINE
+  initrd /boot/$KINI
+}
+menuentry "Rig USB - safe graphics (nomodeset)" {
+  linux /boot/$KIMG $CMDLINE nomodeset
+  initrd /boot/$KINI
+}
+EOF
+in_chroot grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
+in_chroot grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+  --removable --no-nvram --uefi-secure-boot
+STUB="search.fs_uuid $ROOT_UUID root
+set prefix=(\$root)/boot/grub
+configfile \$prefix/grub.cfg"
+for d in BOOT ubuntu; do mkdir -p "$R/boot/efi/EFI/$d"; printf '%s\n' "$STUB" > "$R/boot/efi/EFI/$d/grub.cfg"; done
+ls -la "$R/boot/efi/EFI/BOOT"
+
+say "เก็บกวาด"
+rm -f "$R/usr/sbin/policy-rc.d"
+in_chroot apt-get clean
+rm -rf "$R/var/lib/apt/lists/"* "$R/var/log/"*.log "$R/tmp/"* "$R/root/.cache"
+rm -f "$R/etc/ssh/ssh_host_"*
+truncate -s 0 "$R/etc/machine-id"; rm -f "$R/var/lib/dbus/machine-id"
+ln -sf /run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"
+cat > "$R/etc/rig-usb-release" <<EOF
+built=$(date -u +%Y-%m-%dT%H:%MZ)
+kernel=${KIMG#vmlinuz-}
+nvidia=$NV
+srbminer=$VER
+commit=${GITHUB_SHA:-local}
+EOF
+cp "$R/etc/rig-usb-release" "$OUT/release.txt"
+cat "$OUT/release.txt"
+df -h "$R" | tail -n1
+sync
+fstrim -v "$R" || true
+
+for m in boot/efi rigconf dev/pts dev proc sys run; do umount "$R/$m"; done
+umount "$R"
+e2fsck -fy "${LOOP}p4" >/dev/null || true
+losetup -d "$LOOP"; LOOP=""
+say "เสร็จ: $IMG"
+ls -lsh "$IMG"

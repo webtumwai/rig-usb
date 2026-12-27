@@ -1,0 +1,497 @@
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+let state = null, fsList = { items: [], active: null }, currentTab = 'overview';
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hive': '1' }, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error(j.error || r.statusText);
+  return j;
+}
+function toast(msg, err) {
+  const d = document.createElement('div'); d.textContent = msg; if (err) d.className = 'err';
+  $('#toast').appendChild(d); setTimeout(() => d.remove(), err ? 7000 : 3500);
+}
+function fmtHash(h) {
+  h = +h || 0; const u = ['H/s','kH/s','MH/s','GH/s','TH/s']; let i = 0;
+  while (h >= 1000 && i < u.length - 1) { h /= 1000; i++; }
+  return `${h.toFixed(h >= 100 ? 1 : 2)} ${u[i]}`;
+}
+function fmtDur(s) {
+  s = Math.max(0, Math.floor(s || 0)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d}d ${h}h ${m}m` : h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+}
+const n0 = v => v == null ? '—' : Math.round(v);
+const tclass = t => t == null ? '' : t >= 80 ? 't-hot' : t >= 70 ? 't-warm' : 't-ok';
+
+// ---------- tabs ----------
+$('#tabs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-tab]'); if (!b) return;
+  currentTab = b.dataset.tab;
+  $$('#tabs button').forEach(x => x.classList.toggle('active', x === b));
+  $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + currentTab));
+  if (currentTab === 'fs') loadFs();
+  if (currentTab === 'wallets') loadWallets();
+  if (['oc', 'wd', 'settings'].includes(currentTab)) loadConfig();
+  if (currentTab === 'log') loadLog();
+});
+
+// ---------- miner control ----------
+$$('[data-act]').forEach(b => b.addEventListener('click', async () => {
+  const act = b.dataset.act;
+  if (act === 'stop' && !confirm('หยุดขุด?')) return;
+  b.disabled = true;
+  try { await api('/api/miner/' + act, {}); toast({start:'เริ่มขุดแล้ว',stop:'หยุดขุดแล้ว',restart:'รีสตาร์ทแล้ว'}[act]); }
+  catch (e) { toast(e.message, true); }
+  b.disabled = false; refresh();
+}));
+
+// ---------- หน้าที่ของการ์ด (ขุด / AI / แบ่งเวลา) ----------
+document.addEventListener('change', async e => {
+  const sel = e.target.closest('select.role'); if (!sel) return;
+  sel.disabled = true;
+  try {
+    await api('/api/gpu/role', { bus: sel.dataset.bus, role: sel.value });
+    toast({ mine: '⛏️ การ์ดนี้ขุดตลอด (Create-ai จะไม่ใช้)', ai: '🤖 การ์ดนี้ไว้รัน AI อย่างเดียว', auto: '🔁 แบ่งเวลา: ขุดตอน AI ว่าง หยุดให้เองเมื่อ AI ทำงาน' }[sel.value]);
+  } catch (err) { toast(err.message, true); }
+  sel.disabled = false; sel.blur(); refresh();
+});
+
+// ---------- overview ----------
+function render() {
+  const s = state; if (!s) return;
+  const win = (s.rig.platform || 'windows') === 'windows';
+  if (!document.body.classList.contains('plat-' + (s.rig.platform || 'windows'))) {
+    document.body.classList.add('plat-' + (s.rig.platform || 'windows'));
+    $('#platLabel').textContent = win ? 'Windows' : s.rig.platform === 'usb' ? 'USB · Linux' : 'Linux';
+    if (!win) document.querySelector('#fsForm [name=exe_path]')?.setAttribute('placeholder', '/opt/rig/miners/lolMiner/lolMiner');
+  }
+  const ips = (s.rig.ips || []).map(ip => `${ip}:${location.port || 80}`);
+  $('#rigName').textContent = s.rig.worker;
+  $('#rigIds').textContent = [s.rig.farm_id && `Farm ${s.rig.farm_id}`, s.rig.rig_id && `Rig ${s.rig.rig_id}`, s.rig.hostname, !win && ips.length && `เปิดจากเครื่องอื่น: ${ips.join(', ')}`, s.rig.oc_ready ? 'OC พร้อม' : 'OC ไม่พร้อม'].filter(Boolean).join(' · ');
+  const on = s.miner.running;
+  const waiting = !on && s.miner.wanted && s.miner.role_stopped;  // พักขุดเพราะ AI ใช้การ์ด
+  const badge = $('#minerBadge');
+  badge.textContent = on ? (s.miner.gpu_ids ? `กำลังขุด (${s.miner.gpu_ids.length} ใบ)` : 'กำลังขุด') : waiting ? 'พักขุด · AI ใช้การ์ด' : 'หยุด';
+  badge.className = 'badge ' + (on ? 'on' : waiting ? 'wait' : 'off');
+  document.title = on ? `${fmtHash(s.stats.total)} · ${s.rig.worker}` : `หยุด · ${s.rig.worker}`;
+
+  $('#kHash').textContent = fmtHash(s.stats.total);
+  $('#kAlgo').textContent = s.stats.algo ? `${s.stats.algo} · ${s.stats.pool}` : (s.fs ? `${s.fs.algo} · ${s.fs.pool}` : '—');
+  $('#kAcc').textContent = s.stats.accepted; $('#kRej').textContent = s.stats.rejected;
+  const tot = s.stats.accepted + s.stats.rejected;
+  $('#kRatio').textContent = tot ? `ยอมรับ ${(s.stats.accepted / tot * 100).toFixed(1)}%` : '—';
+  $('#kPower').textContent = `${Math.round(s.power)} W`;
+  $('#kEff').textContent = s.power && s.stats.total ? `${fmtHash(s.stats.total / s.power).replace('/s', '/s/W')}` : '—';
+  $('#kUp').textContent = on && s.miner.started_at ? fmtDur(Date.now() / 1000 - s.miner.started_at) : '—';
+  $('#kRestarts').textContent = `รีสตาร์ท ${s.miner.restarts} ครั้ง · โปรแกรมเปิด ${fmtDur(s.rig.uptime)}`;
+  $('#fsLine').textContent = s.fs ? `Flight sheet: ${s.fs.name}${s.fs.coin ? ' (' + s.fs.coin + ')' : ''}` : 'ยังไม่เลือก flight sheet';
+
+  // หน้าที่ของการ์ด: ไม่วาด select ใหม่ระหว่างผู้ใช้กำลังเลือก (refresh ทุก 3 วินาทีจะปิด dropdown)
+  if (document.activeElement && document.activeElement.classList.contains('role')) return renderRest(s, on);
+  const roleSel = g => `<select class="role role-${esc(g.role)}" data-bus="${esc(g.pci_bus_id)}" aria-label="หน้าที่ของ GPU${g.index}">${
+    Object.entries(s.ai.roles).map(([k, v]) => `<option value="${k}"${k === g.role ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  $('#gpuRows').innerHTML = s.gpus.length ? s.gpus.map(g => `<tr>
+    <td>${g.index}</td><td>${esc(g.name)}<div class="muted small">${esc(g.pci_bus_id.replace(/^0+/, ''))}</div></td>
+    ${win ? `<td>${roleSel(g)}</td>` : ''}
+    <td class="r hr">${on && g.role !== 'ai' ? fmtHash(g.hashrate) : '—'}</td>
+    <td class="r ${tclass(g.temperature_gpu)}">${n0(g.temperature_gpu)}°</td>
+    <td class="r">${n0(g.fan_speed)}%</td>
+    <td class="r">${n0(g.power_draw)} / ${n0(g.power_limit)} W</td>
+    <td class="r">${n0(g.clocks_gr)}</td><td class="r">${n0(g.clocks_mem)}</td>
+    <td class="r">${n0(g.utilization_gpu)}%</td>
+    <td class="r">${n0(g.memory_used)} / ${n0(g.memory_total)} MB</td></tr>`).join('')
+    : '<tr><td colspan="${win ? 11 : 10}" class="muted">ไม่พบ GPU NVIDIA (ต้องมีไดรเวอร์และ nvidia-smi)</td></tr>';
+  renderRest(s, on);
+}
+
+function renderRest(s, on) {
+  $('#events').innerHTML = s.events.map(e => `<li class="${esc(e.level)}"><time>${new Date(e.t * 1000).toLocaleTimeString('th-TH')}</time>${esc(e.msg)}</li>`).join('') || '<li class="muted">ยังไม่มีเหตุการณ์</li>';
+
+  const alerts = [];
+  if (!s.miner.installed && s.fs && s.fs.miner === 'srbminer') alerts.push(['warn', 'ยังไม่ได้ติดตั้ง SRBMiner-Multi — ไปที่แท็บ "ตั้งค่า" แล้วกดติดตั้ง']);
+  if (s.miner.critical_stop) alerts.push(['danger', 'หยุดขุดอัตโนมัติเพราะ GPU ร้อนเกิน CRITICAL_TEMP']);
+  if (s.ai.busy) alerts.push(['info', `🤖 ${s.ai.busy} — การ์ดแบบ "แบ่งเวลา" พักขุดให้ AI ใช้ก่อน`]);
+  else if (s.miner.wanted && s.miner.role_stopped && s.ai.resume_in) alerts.push(['info', `AI ว่างแล้ว — กลับมาขุดใน ${s.ai.resume_in} วินาที`]);
+  else if (s.miner.wanted && s.miner.role_stopped) alerts.push(['info', 'ไม่มีการ์ดที่ตั้งให้ขุด (ทุกใบเป็น 🤖 AI) — เปลี่ยนหน้าที่ในตาราง GPU']);
+  if (s.watchdog.low_since) alerts.push(['warn', `Hashrate ต่ำกว่าเกณฑ์ watchdog มา ${fmtDur(Date.now() / 1000 - s.watchdog.low_since)}`]);
+  if (on && !s.stats.ok && s.miner.started_at && Date.now() / 1000 - s.miner.started_at > 30) alerts.push(['warn', 'ยังอ่านสถิติจาก API ของ miner ไม่ได้ (ดูแท็บ Miner Log)']);
+  $('#alerts').innerHTML = alerts.map(([c, m]) => `<div class="alert ${c}">${esc(m)}</div>`).join('');
+
+  $('#installInfo').innerHTML = s.miner.installed ? `ติดตั้งแล้ว: <code>${esc(s.miner.installed)}</code>` : 'ยังไม่ได้ติดตั้ง SRBMiner-Multi';
+  $('#dlMsg').textContent = s.miner.download.msg || '';
+  $('#installBtn').disabled = s.miner.download.busy;
+  $('#adminNote').textContent = s.rig.oc_ready ? '' : (s.rig.platform || 'windows') === 'windows'
+    ? '⚠ ยังตั้ง OC ไม่ได้ — รัน setup-oc-task.bat แบบ Run as administrator (ครั้งเดียว)' : '⚠ ยังตั้ง OC ไม่ได้ — ต้องรันโปรแกรมด้วยสิทธิ์ root';
+}
+
+async function refresh() {
+  try { state = await api('/api/state'); render(); } catch (e) { $('#alerts').innerHTML = `<div class="alert danger">เชื่อมต่อโปรแกรมไม่ได้: ${esc(e.message)}</div>`; }
+}
+
+// ---------- chart ----------
+async function drawChart() {
+  let h; try { h = await api('/api/history'); } catch { return; }
+  const c = $('#chart'), dpr = devicePixelRatio || 1, w = c.clientWidth - 16, H = 180;
+  c.width = w * dpr; c.height = H * dpr; c.style.height = H + 'px';
+  const x = c.getContext('2d'); x.scale(dpr, dpr); x.clearRect(0, 0, w, H);
+  const css = getComputedStyle(document.documentElement);
+  x.strokeStyle = css.getPropertyValue('--line'); x.fillStyle = css.getPropertyValue('--muted'); x.font = '11px Segoe UI';
+  if (h.length < 2) { x.fillText('ยังไม่มีข้อมูล (เก็บทุก 10 วินาที)', 10, H / 2); $('#chartInfo').textContent = ''; return; }
+  const max = Math.max(...h.map(p => p[1]), 1) * 1.15, t0 = h[0][0], t1 = h[h.length - 1][0], pad = 22;
+  for (let i = 0; i <= 3; i++) { const y = pad + (H - pad * 2) * i / 3; x.beginPath(); x.moveTo(0, y); x.lineTo(w, y); x.stroke(); x.fillText(fmtHash(max * (1 - i / 3)), 4, y - 3); }
+  const px = t => (t - t0) / Math.max(1, t1 - t0) * w, py = v => pad + (H - pad * 2) * (1 - v / max);
+  const acc = css.getPropertyValue('--accent').trim();
+  x.beginPath(); h.forEach((p, i) => i ? x.lineTo(px(p[0]), py(p[1])) : x.moveTo(px(p[0]), py(p[1])));
+  x.strokeStyle = acc; x.lineWidth = 2; x.stroke();
+  x.lineTo(px(t1), H - pad); x.lineTo(0, H - pad); x.closePath(); x.globalAlpha = .12; x.fillStyle = acc; x.fill(); x.globalAlpha = 1;
+  const vals = h.map(p => p[1]).filter(v => v > 0);
+  $('#chartInfo').textContent = vals.length ? `เฉลี่ย ${fmtHash(vals.reduce((a, b) => a + b, 0) / vals.length)} · ${fmtDur(t1 - t0)}` : fmtDur(t1 - t0);
+}
+
+// ---------- flight sheets ----------
+async function loadFs() {
+  fsList = await api('/api/flightsheets');
+  $('#fsRows').innerHTML = fsList.items.map(f => `<tr>
+    <td class="star">${f.id === fsList.active ? '<span class="active-fs" title="กำลังใช้">★</span>' : ''}</td>
+    <td class="fs-name">${esc(f.name)}</td><td data-l="เหรียญ">${esc(f.coin)}</td><td data-l="Miner">${esc(f.miner)}</td><td data-l="Algo">${esc(f.algo)}</td>
+    <td class="trunc" data-l="Pool">${esc(f.pool)}</td><td class="trunc" data-l="Wallet" title="${esc(f.wallet_resolved || f.wallet)}">${walletLabel(f)}</td>
+    <td class="row acts">${f.id === fsList.active ? '<span class="badge on">🚀 กำลังใช้งาน</span>' : `<button class="btn small green rocket" data-apply="${esc(f.id)}" title="สั่งให้ rig ใช้ flight sheet นี้">🚀 ใช้งาน</button>`}
+      <button class="btn small" data-edit="${esc(f.id)}">แก้ไข</button>
+      <button class="btn small" data-copy="${esc(f.id)}">คัดลอก</button>
+      <button class="btn small red" data-del="${esc(f.id)}">ลบ</button></td></tr>`).join('')
+    || '<tr><td colspan="8" class="muted">ยังไม่มี flight sheet</td></tr>';
+}
+$('#fsRows').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  try {
+    if (b.dataset.apply) {
+      const f = fsList.items.find(x => x.id === b.dataset.apply);
+      if (!confirm(`🚀 ใช้ flight sheet "${f.name}"?\n\nWallet: ${f.wallet_resolved || f.wallet}\nPool: ${f.pool}\n\nminer จะรีสตาร์ทและขุดเข้า wallet นี้`)) return;
+      b.disabled = true; b.textContent = '🚀 กำลังสลับ…';
+      await api('/api/fs/apply', { id: b.dataset.apply }); toast('🚀 สลับ flight sheet แล้ว — miner กำลังเริ่มใหม่');
+    }
+    if (b.dataset.del) { if (!confirm('ลบ flight sheet นี้?')) return; await api('/api/fs/delete', { id: b.dataset.del }); }
+    if (b.dataset.edit) return openFs(fsList.items.find(f => f.id === b.dataset.edit));
+    if (b.dataset.copy) {
+      const src = fsList.items.find(f => f.id === b.dataset.copy);
+      return openFs({ ...src, id: '', name: `${src.name} (สำเนา)`, source: undefined });
+    }
+    loadFs(); refresh();
+  } catch (err) { toast(err.message, true); }
+});
+function walletLabel(f) {
+  const w = (fsList.wallets || []).find(x => x.id === f.wallet_id);
+  if (f.wallet_id && !w) return '<span class="bad">⚠ wallet ถูกลบ</span>';
+  const addr = f.wallet_resolved || f.wallet;
+  return w ? `<b>${esc(w.name)}</b> <span class="muted">${esc(addr)}</span>` : esc(addr);
+}
+function fillWalletSelect(f) {
+  const sel = $('#fsWalletSel'), coin = (f.coin || '').toUpperCase();
+  const ws = [...(fsList.wallets || [])].sort((a, b) => (b.coin === coin) - (a.coin === coin) || a.coin.localeCompare(b.coin));
+  sel.innerHTML = '<option value="">— พิมพ์ address เอง —</option>' +
+    ws.map(w => `<option value="${esc(w.id)}">${esc(w.coin)} · ${esc(w.name)} · ${esc(short(w.address))}</option>`).join('');
+  sel.value = f.wallet_id && ws.some(w => w.id === f.wallet_id) ? f.wallet_id : '';
+}
+const short = a => a.length > 22 ? `${a.slice(0, 10)}…${a.slice(-8)}` : a;
+function fsWalletPreview() {
+  const form = $('#fsForm'), w = (fsList.wallets || []).find(x => x.id === form.wallet_id.value);
+  const worker = state?.rig?.worker || 'worker';
+  let tpl = form.wallet.value, msg = '';
+  if (w) {
+    msg = `ขุดเข้า: <code>${esc(tpl.replaceAll('%WAL%', w.address).replaceAll('%WORKER_NAME%', worker))}</code>`;
+    const coin = form.coin.value.trim().toUpperCase();
+    if (coin && w.coin !== coin) msg += ` <span class="bad">⚠ wallet นี้เป็นเหรียญ ${esc(w.coin)} แต่ flight sheet เป็น ${esc(coin)}</span>`;
+  } else if (tpl.includes('%WAL%')) msg = '<span class="bad">⚠ Template มี %WAL% — ต้องเลือก wallet</span>';
+  $('#fsWalletPreview').innerHTML = msg;
+}
+$('#fsWalletSel').addEventListener('change', () => {
+  const form = $('#fsForm'), tpl = form.wallet.value;
+  if (form.wallet_id.value) {
+    if (!tpl.includes('%WAL%')) form.wallet.value = '%WAL%' + (tpl.includes('.') ? tpl.slice(tpl.lastIndexOf('.')) : '.%WORKER_NAME%');
+  } else if (tpl.includes('%WAL%')) form.wallet.value = tpl.replace('%WAL%', '');
+  fsWalletPreview();
+});
+['input', 'change'].forEach(ev => $('#fsForm').addEventListener(ev, e => { if (['wallet', 'coin'].includes(e.target.name)) fsWalletPreview(); }));
+
+function openFs(f) {
+  const form = $('#fsForm'); form.reset();
+  f = f || { miner: 'srbminer', password: 'x' };
+  fillWalletSelect(f);
+  for (const el of form.elements) if (el.name && el.name !== 'wallet_id') el.value = f[el.name] ?? '';
+  fsWalletPreview();
+  $('#fsEditTitle').textContent = f.id ? `แก้ไข: ${f.name}` : f.name ? 'คัดลอก Flight Sheet (แก้แล้วกดบันทึก = สร้างใหม่)' : 'สร้าง Flight Sheet ใหม่';
+  $('#fsEditor').hidden = false; toggleCustom(); $('#fsEditor').scrollIntoView({ behavior: 'smooth' });
+}
+const toggleCustom = () => $$('.custom-only').forEach(el => el.hidden = $('#fsForm').miner.value !== 'custom');
+$('#fsForm').miner.addEventListener('change', toggleCustom);
+$('#fsNew').onclick = () => openFs();
+$('#fsCancel').onclick = () => $('#fsEditor').hidden = true;
+$('#fsForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { await api('/api/fs/save', Object.fromEntries(new FormData(e.target))); toast('บันทึกแล้ว'); $('#fsEditor').hidden = true; loadFs(); }
+  catch (err) { toast(err.message, true); }
+});
+
+// ---------- wallets ----------
+let wItems = [], wFilter = '';
+const ADDR_RULES = {
+  EPIC: [/^es[0-9A-Za-z]{50}(@[A-Za-z0-9.-]+)?$/, 'Epic Cash ต้องเป็น Epicbox address ขึ้นต้นด้วย "es" ยาว 52 ตัวอักษร (อาจตามด้วย @epicbox… ได้) — ที่อยู่ 0x… เป็นโทเคน ERC20 คนละเหรียญ ห้ามใช้'],
+  PRL: [/^prl1[0-9a-z]{20,}$/, 'PRL address ต้องขึ้นต้นด้วย "prl1"'],
+  ETH: [/^0x[0-9a-fA-F]{40}$/, 'ETH address ต้องเป็น 0x + 40 ตัว'],
+  ETC: [/^0x[0-9a-fA-F]{40}$/, 'ETC address ต้องเป็น 0x + 40 ตัว'],
+};
+function addrProblem(coin, addr) {
+  const r = ADDR_RULES[(coin || '').trim().toUpperCase()];
+  return r && addr && !r[0].test(addr.trim()) ? r[1] : '';
+}
+async function loadWallets() {
+  try { wItems = (await api('/api/wallets')).items; } catch (e) { return toast(e.message, true); }
+  const counts = {};
+  wItems.forEach(w => counts[w.coin] = (counts[w.coin] || 0) + 1);
+  const coins = Object.keys(counts).sort();
+  if (wFilter && !counts[wFilter]) wFilter = '';
+  $('#wChips').innerHTML = coins.length > 1 ? [`<button class="chip ${wFilter ? '' : 'on'}" data-coin="">ทั้งหมด ${wItems.length}</button>`,
+    ...coins.map(c => `<button class="chip ${wFilter === c ? 'on' : ''}" data-coin="${esc(c)}">${esc(c)} <span class="muted">${counts[c]}</span></button>`)].join('') : '';
+  $('#coinList').innerHTML = [...new Set([...coins, 'EPIC', 'PRL', 'ETC', 'ERG', 'ALPH', 'KAS', 'RVN'])].map(c => `<option value="${esc(c)}">`).join('');
+  const list = wItems.filter(w => !wFilter || w.coin === wFilter);
+  $('#wList').innerHTML = list.map(w => {
+    const bad = addrProblem(w.coin, w.address);
+    return `<div class="wallet ${bad ? 'invalid' : ''}">
+      <div class="w-head"><span class="coin-tag">${esc(w.coin)}</span><b>${esc(w.name)}</b>
+        <span class="w-acts"><button class="btn small" data-wcopy="${esc(w.id)}" title="คัดลอก address">📋</button>
+        <button class="btn small" data-wedit="${esc(w.id)}">แก้ไข</button>
+        <button class="btn small red" data-wdel="${esc(w.id)}">ลบ</button></span></div>
+      <div class="w-addr">${esc(w.address)}</div>
+      ${bad ? `<div class="bad small">⚠ ${esc(bad)}</div>` : ''}
+      <div class="muted small">${w.used_by.length ? 'ใช้ใน flight sheet: ' + w.used_by.map(esc).join(', ') : 'ยังไม่มี flight sheet ใช้'}</div>
+    </div>`;
+  }).join('') || '<div class="muted" style="padding:14px">ยังไม่มี wallet — กด "+ เพิ่ม Wallet"</div>';
+}
+$('#wChips').addEventListener('click', e => { const b = e.target.closest('[data-coin]'); if (b) { wFilter = b.dataset.coin; loadWallets(); } });
+$('#wList').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const w = wItems.find(x => x.id === (b.dataset.wedit || b.dataset.wdel || b.dataset.wcopy));
+  if (!w) return;
+  try {
+    if (b.dataset.wcopy) { await navigator.clipboard.writeText(w.address); return toast('คัดลอก address แล้ว'); }
+    if (b.dataset.wedit) return openWallet(w);
+    if (b.dataset.wdel) {
+      if (!confirm(`ลบ wallet "${w.name}" (${w.coin})?`)) return;
+      await api('/api/wallet/delete', { id: w.id }); toast('ลบแล้ว'); loadWallets();
+    }
+  } catch (err) { toast(err.message, true); }
+});
+function openWallet(w) {
+  const form = $('#wForm'); form.reset();
+  w = w || { coin: wFilter };
+  for (const el of form.elements) if (el.name) el.value = w[el.name] ?? '';
+  $('#wEditTitle').textContent = w.id ? `แก้ไข Wallet: ${w.name}` : 'เพิ่ม Wallet';
+  wCheck(); $('#wEditor').hidden = false; $('#wEditor').scrollIntoView({ behavior: 'smooth' });
+}
+function wCheck() {
+  const f = $('#wForm'), p = addrProblem(f.coin.value, f.address.value);
+  const used = wItems.find(x => x.id === f.id.value)?.used_by || [];
+  $('#wCheck').innerHTML = (p ? `<span class="bad">⚠ ${esc(p)}</span><br>` : '') +
+    (used.length ? `แก้แล้วจะมีผลกับ flight sheet: ${used.map(esc).join(', ')} (ถ้ากำลังขุดอยู่ miner จะรีสตาร์ทเอง)` : '');
+}
+$('#wForm').addEventListener('input', wCheck);
+$('#wNew').onclick = () => openWallet();
+$('#wCancel').onclick = () => $('#wEditor').hidden = true;
+$('#wForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(e.target));
+  const p = addrProblem(data.coin, data.address);
+  if (p && !confirm(`⚠ ${p}\n\nบันทึกต่อหรือไม่?`)) return;
+  try { await api('/api/wallet/save', data); toast('บันทึก wallet แล้ว'); $('#wEditor').hidden = true; loadWallets(); refresh(); }
+  catch (err) { toast(err.message, true); }
+});
+
+// ---------- config forms ----------
+async function loadConfig() {
+  const c = await api('/api/config');
+  if (currentTab === 'oc') { await loadOc(); pollAutotest(); }
+  const wd = $('#wdForm');
+  wd.WD_ENABLED.checked = c.rig.WD_ENABLED === '1';
+  wd.WD_MINER.value = c.rig.WD_MINER || ''; wd.WD_REBOOT.value = c.rig.WD_REBOOT || '';
+  wd.CRITICAL_TEMP.value = c.autofan.CRITICAL_TEMP || '';
+  wd.AF_ENABLED.checked = c.autofan.ENABLED === '1'; wd.TARGET_TEMP.value = c.autofan.TARGET_TEMP || '';
+  wd.MIN_FAN.value = c.autofan.MIN_FAN || ''; wd.MAX_FAN.value = c.autofan.MAX_FAN || '';
+  wd.wd_minhash.value = c.settings.wd_minhash || 0; wd.wd_minhash_unit.value = c.settings.wd_minhash_unit || 'MH';
+  wd.wd_reboot_enabled.checked = !!c.settings.wd_reboot_enabled; wd.wd_restart_on_crash.checked = !!c.settings.wd_restart_on_crash;
+  const st = $('#setForm');
+  st.worker.value = c.rig.WORKER_NAME || ''; st.autostart_miner.checked = !!c.settings.autostart_miner;
+  st.apply_oc_on_start.checked = !!c.settings.apply_oc_on_start; st.lan.checked = c.settings.host !== '127.0.0.1';
+  st.web_password.value = c.settings.web_password || '';
+  $('#cmdline').textContent = c.miner_cmd.length ? 'คำสั่งล่าสุด: ' + c.miner_cmd.join(' ') : '';
+}
+// ตาราง OC ต่อการ์ดแบบ HiveOS — nvidia-oc.conf เก็บค่าคั่นช่องว่าง (ค่าที่ i = GPU i)
+const OC_COLS = [['CLOCK', true], ['LCLOCK', false], ['MEM', true], ['LMEM', false], ['FAN', true], ['PLIMIT', false]];
+// คอลัมน์สีเทา = Windows ตั้งเองไม่ได้ (ต้องใช้ Afterburner) · Linux ตั้งได้ทุกช่องผ่าน NVML
+const naCls = na => na && (state?.rig?.platform || 'windows') === 'windows' ? 'na' : '';
+function renderOc(oc) {
+  const gpus = state?.gpus?.length ? state.gpus : [{ index: 0, name: 'GPU 0' }];
+  const val = (k, i) => { const v = String(oc[k] || '').split(/\s+/).filter(Boolean); return v.length ? (v[i] ?? v[v.length - 1]) : ''; };
+  const cell = (k, na, i, v) => {
+    const g = gpus[i] || {};
+    const ph = k === 'PLIMIT' && g.power_min_limit ? `${Math.round(g.power_min_limit)}–${Math.round(g.power_max_limit)}` : '';
+    return `<td class="${naCls(na)}"><input data-k="${k}" data-i="${i}" value="${esc(v)}" placeholder="${ph}" inputmode="numeric"></td>`;
+  };
+  let html = gpus.length > 1 ? `<tr class="all"><td><b>ทุกการ์ด</b></td>${OC_COLS.map(([k, na]) => `<td class="${naCls(na)}"><input data-all="${k}" inputmode="numeric"></td>`).join('')}</tr>` : '';
+  html += gpus.map((g, i) => `<tr><td>${g.index} <span class="muted small">${esc(g.name.replace('NVIDIA GeForce ', ''))}</span></td>${OC_COLS.map(([k, na]) => cell(k, na, i, val(k, i))).join('')}</tr>`).join('');
+  $('#ocRows').innerHTML = html;
+}
+$('#ocRows').addEventListener('input', e => {
+  const k = e.target.dataset.all; if (!k) return;
+  $$(`#ocRows input[data-k="${k}"]`).forEach(inp => inp.value = e.target.value);
+});
+function ocData() {
+  const out = {};
+  for (const [k] of OC_COLS) {
+    const vals = $$(`#ocRows input[data-k="${k}"]`).map(i => i.value.trim());
+    const filled = vals.some(Boolean);
+    out[k] = !filled ? '' : vals.every(v => v === vals[0]) ? vals[0] : vals.map(v => v || '0').join(' ');
+  }
+  return out;
+}
+// ---------- OC profiles ต่อเหรียญ ----------
+let ocP = { items: [], for_active: 'default', applied: null, coins: [] }, ocSel = 'default', ocDraft = null;
+async function loadOc(selectCoin) {
+  try { ocP = await api('/api/oc/profiles'); } catch (e) { return toast(e.message, true); }
+  if (selectCoin) ocSel = ocP.items.find(p => p.coin === selectCoin)?.id || ocSel;
+  if (!ocDraft && !ocP.items.some(p => p.id === ocSel)) ocSel = 'default';
+  renderOcProfiles();
+}
+function renderOcProfiles() {
+  const chip = p => {
+    const tags = [p.id === ocP.for_active ? '⛏' : '', p.id === ocP.applied ? '✓' : ''].join('');
+    return `<button type="button" class="chip ${!ocDraft && p.id === ocSel ? 'on' : ''}" data-oc="${esc(p.id)}">${esc(p.coin || p.name)}${tags ? ` <span class="muted">${tags}</span>` : ''}</button>`;
+  };
+  $('#ocChips').innerHTML = ocP.items.map(chip).join('') + (ocDraft ? '<button type="button" class="chip on">+ ใหม่</button>' : '');
+  $('#ocCoinList').innerHTML = ocP.coins.map(c => `<option value="${esc(c)}">`).join('');
+  const p = ocDraft || ocP.items.find(x => x.id === ocSel), f = $('#ocForm');
+  f.name.value = p.name || ''; f.coin.value = p.coin || '';
+  $('#ocCoinLbl').hidden = p.id === 'default';
+  $('#ocDel').hidden = !p.id || p.id === 'default';
+  const active = ocP.items.find(x => x.id === ocP.for_active);
+  const fsCoin = state?.fs?.coin;
+  $('#ocInfo').innerHTML = ocDraft ? 'โปรไฟล์ใหม่ — ใส่เหรียญ ปรับค่า แล้วกดบันทึก' :
+    (p.id === 'default' ? 'ใช้กับเหรียญที่ยังไม่มีโปรไฟล์ของตัวเอง' : `ใช้อัตโนมัติเมื่อขุด flight sheet เหรียญ <b>${esc(p.coin)}</b>`) +
+    ` · ⛏ = โปรไฟล์ของ flight sheet ที่ใช้อยู่${fsCoin ? ` (${esc(fsCoin)} → ${esc(active?.coin || active?.name || '')})` : ''} · ✓ = ค่าที่ตั้งให้การ์ดล่าสุด` +
+    (p.id === ocP.applied ? '' : p.id && p.id === ocP.for_active ? ' · <span class="bad">ค่านี้ยังไม่ได้ใช้จริง — กด "บันทึก + ใช้ทันที"</span>' : '');
+  renderOc(p);
+}
+$('#ocChips').addEventListener('click', e => {
+  const b = e.target.closest('[data-oc]'); if (!b) return;
+  ocDraft = null; ocSel = b.dataset.oc; renderOcProfiles();
+  if (!$('#ocTest').disabled) { $('#ocTest').hidden = true; $('#ocAutoBox').hidden = true; }
+});
+$('#ocNew').onclick = () => {
+  const used = new Set(ocP.items.map(p => p.coin));
+  const coin = ocP.coins.find(c => !used.has(c)) || '';
+  ocDraft = { id: '', name: '', coin, ...ocData() };
+  renderOcProfiles(); $('#ocForm').coin.focus();
+};
+async function saveOc(apply) {
+  const f = $('#ocForm'), id = ocDraft ? '' : ocSel, coin = f.coin.value.trim().toUpperCase();
+  try {
+    await api('/api/oc/profile/save', { id, name: f.name.value, coin, ...ocData(), apply });
+    toast(apply ? 'บันทึกและใช้ค่า OC แล้ว — ดูผลในเหตุการณ์' : 'บันทึกโปรไฟล์ OC แล้ว');
+    ocDraft = null; await loadOc(id ? null : coin); refresh();
+  } catch (err) { toast(err.message, true); }
+}
+$('#ocForm').addEventListener('submit', e => { e.preventDefault(); saveOc(false); });
+$('#ocApply').onclick = () => saveOc(true);
+// ---------- Auto set OC ----------
+let atTimer = null;
+function setOcValues(v) {
+  for (const [k, val] of Object.entries(v)) {
+    const vals = String(val || '').split(/\s+/).filter(Boolean);
+    $$(`#ocRows input[data-k="${k}"]`).forEach((inp, i) => inp.value = vals.length ? (vals[i] ?? vals[vals.length - 1]) : '');
+  }
+}
+$('#ocAuto').onclick = async () => {
+  const coin = $('#ocForm').coin.value.trim().toUpperCase();
+  const box = $('#ocAutoBox');
+  try {
+    const r = await api('/api/oc/suggest?coin=' + encodeURIComponent(coin));
+    setOcValues(r.values);
+    const v = r.values;
+    box.className = 'wide autobox'; box.hidden = false;
+    box.innerHTML = `<b>✨ ค่าแนะนำสำหรับ ${esc(r.coin || '?')} (${esc(r.algo || 'ไม่รู้จัก algo')})</b> — ${esc(r.gpus.join(', '))}
+      <ul><li>Lock Core <b>${esc(v.LCLOCK || 'เดิม')}</b> MHz · Lock Mem <b>${esc(v.LMEM || 'เดิม (ไม่ล็อก)')}</b> · Power Limit <b>${esc(v.PLIMIT)}</b> W</li>
+      <li>${esc(r.note)}${r.known ? ' · ใช้ค่าที่ rig นี้ขุดได้จริง' : ''}</li>
+      <li>ใส่ในตารางให้แล้ว (ยังไม่ได้บันทึก) — กด <b>🧪 ทดสอบ + ใช้</b> เพื่อทดสอบกับการ์ดจริง ถ้าไม่เสถียรหรือไม่แรงขึ้นจะคืนค่าเดิมให้อัตโนมัติ</li></ul>`;
+    $('#ocTest').hidden = false;
+  } catch (e) { toast(e.message, true); }
+};
+$('#ocTest').onclick = async () => {
+  const f = $('#ocForm');
+  if (ocDraft) return toast('บันทึกโปรไฟล์ใหม่ก่อน แล้วค่อยกดทดสอบ', true);
+  if (!confirm('ทดสอบค่า OC นี้กับการ์ดจริงประมาณ 5 นาที?\n\nระหว่างทดสอบห้ามสลับ flight sheet · ถ้า miner ล่ม, error, ร้อนเกิน หรือแรงน้อยกว่าเดิม ระบบจะคืนค่าเดิมให้เอง')) return;
+  try {
+    await api('/api/oc/autotest', { id: ocSel, name: f.name.value, ...ocData() });
+    pollAutotest();
+  } catch (e) { toast(e.message, true); }
+};
+async function pollAutotest() {
+  clearTimeout(atTimer);
+  let st; try { st = await api('/api/oc/autotest'); } catch { return; }
+  if (!st.log) return;
+  const box = $('#ocAutoBox');
+  box.hidden = false;
+  box.className = 'wide autobox ' + (st.result || '');
+  box.innerHTML = `<b>${st.running ? '🧪 กำลังทดสอบ…' : st.result === 'ok' ? '✅ ผ่าน' : '❌ ไม่ผ่าน — คืนค่าเดิมแล้ว'}</b> ${esc(st.message || '')}
+    <ul>${st.log.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+    ${st.running ? `<div class="bar"><i style="width:${Math.round(st.progress * 100)}%"></i></div>` : ''}`;
+  $('#ocTest').disabled = $('#ocAuto').disabled = !!st.running;
+  if (st.running) atTimer = setTimeout(pollAutotest, 2000);
+  else { $('#ocTest').hidden = true; loadOc(); refresh(); }
+}
+$('#ocDel').onclick = async () => {
+  const p = ocP.items.find(x => x.id === ocSel);
+  if (!p || !confirm(`ลบโปรไฟล์ OC "${p.name}"?\nเหรียญ ${p.coin} จะกลับไปใช้ "ค่าเริ่มต้น"`)) return;
+  try { await api('/api/oc/profile/delete', { id: p.id }); ocSel = 'default'; loadOc(); } catch (err) { toast(err.message, true); }
+};
+$('#ocReset').onclick = async () => { try { await api('/api/oc/reset', {}); toast('รีเซ็ต OC แล้ว'); refresh(); } catch (err) { toast(err.message, true); } };
+$('#wdForm').addEventListener('submit', async e => {
+  e.preventDefault(); const f = e.target;
+  try {
+    await api('/api/watchdog/save', {
+      WD_ENABLED: f.WD_ENABLED.checked ? '1' : '0', WD_MINER: f.WD_MINER.value, WD_REBOOT: f.WD_REBOOT.value,
+      CRITICAL_TEMP: f.CRITICAL_TEMP.value,
+      ...((state?.rig?.platform || 'windows') !== 'windows' ? { ENABLED: f.AF_ENABLED.checked ? '1' : '0',
+        TARGET_TEMP: f.TARGET_TEMP.value, MIN_FAN: f.MIN_FAN.value, MAX_FAN: f.MAX_FAN.value } : {}),
+      wd_minhash: +f.wd_minhash.value || 0, wd_minhash_unit: f.wd_minhash_unit.value,
+      wd_reboot_enabled: f.wd_reboot_enabled.checked, wd_restart_on_crash: f.wd_restart_on_crash.checked,
+    }); toast('บันทึก watchdog แล้ว');
+  } catch (err) { toast(err.message, true); }
+});
+$('#setForm').addEventListener('submit', async e => {
+  e.preventDefault(); const f = e.target;
+  try {
+    await api('/api/settings/save', { worker: f.worker.value, autostart_miner: f.autostart_miner.checked,
+      apply_oc_on_start: f.apply_oc_on_start.checked, lan: f.lan.checked, web_password: f.web_password.value });
+    toast('บันทึกแล้ว'); refresh();
+  } catch (err) { toast(err.message, true); }
+});
+$('#installBtn').onclick = async () => { try { await api('/api/miner/install', {}); toast('เริ่มดาวน์โหลด…'); refresh(); } catch (err) { toast(err.message, true); } };
+
+// ---------- log ----------
+async function loadLog() {
+  try {
+    const lines = await api('/api/log'), el = $('#log');
+    el.textContent = lines.join('\n') || '(ยังไม่มี log — เริ่มขุดก่อน)';
+    if ($('#logFollow').checked) el.scrollTop = el.scrollHeight;
+  } catch {}
+}
+
+refresh().then(() => { const t = location.hash.slice(1); if (t) $(`#tabs button[data-tab="${CSS.escape(t)}"]`)?.click(); }); drawChart();
+setInterval(refresh, 3000);
+setInterval(() => { if (currentTab === 'overview') drawChart(); }, 15000);
+setInterval(() => { if (currentTab === 'log') loadLog(); }, 2000);
+addEventListener('resize', drawChart);

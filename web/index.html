@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rig Dashboard</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="hex">⬢</span> Rig Dashboard <small id="platLabel">Windows</small></div>
+  <div class="rigline">
+    <span id="rigName" class="rigname">—</span>
+    <span class="muted" id="rigIds"></span>
+  </div>
+  <div class="actions">
+    <span id="minerBadge" class="badge off">หยุด</span>
+    <button class="btn green" data-act="start">▶ เริ่มขุด</button>
+    <button class="btn" data-act="restart">⟳ รีสตาร์ท</button>
+    <button class="btn red" data-act="stop">■ หยุด</button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="overview" class="active">ภาพรวม</button>
+  <button data-tab="wallets">Wallets</button>
+  <button data-tab="fs">Flight Sheets</button>
+  <button data-tab="oc">Overclocking</button>
+  <button data-tab="wd">Watchdog</button>
+  <button data-tab="log">Miner Log</button>
+  <button data-tab="settings">ตั้งค่า</button>
+</nav>
+
+<main>
+  <div id="alerts"></div>
+
+  <!-- ภาพรวม -->
+  <section id="tab-overview" class="tab active">
+    <div class="cards">
+      <div class="card"><div class="label">Hashrate รวม</div><div class="big" id="kHash">0</div><div class="sub" id="kAlgo">—</div></div>
+      <div class="card"><div class="label">Shares A / R</div><div class="big"><span id="kAcc" class="ok">0</span> / <span id="kRej" class="bad">0</span></div><div class="sub" id="kRatio">—</div></div>
+      <div class="card"><div class="label">กำลังไฟ GPU</div><div class="big" id="kPower">0 W</div><div class="sub" id="kEff">—</div></div>
+      <div class="card"><div class="label">เวลาขุด</div><div class="big" id="kUp">—</div><div class="sub" id="kRestarts">—</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-h"><span>GPU</span><span class="muted" id="fsLine"></span></div>
+      <div class="table-wrap">
+      <table class="gpus">
+        <thead><tr><th>#</th><th>GPU</th><th class="win-only">หน้าที่</th><th class="r">Hashrate</th><th class="r">Temp</th><th class="r">Fan</th><th class="r">Power</th><th class="r">Core</th><th class="r">Mem</th><th class="r">Util</th><th class="r">VRAM</th></tr></thead>
+        <tbody id="gpuRows"><tr><td colspan="11" class="muted">กำลังโหลด…</td></tr></tbody>
+      </table>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="panel">
+        <div class="panel-h"><span>Hashrate 24 ชม.</span><span class="muted" id="chartInfo"></span></div>
+        <canvas id="chart" height="180"></canvas>
+      </div>
+      <div class="panel">
+        <div class="panel-h"><span>เหตุการณ์</span></div>
+        <ul class="events" id="events"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- Wallets -->
+  <section id="tab-wallets" class="tab">
+    <div class="panel">
+      <div class="panel-h"><span>Wallets</span><button class="btn small" id="wNew">+ เพิ่ม Wallet</button></div>
+      <div class="coin-chips" id="wChips"></div>
+      <div id="wList" class="wallets"></div>
+    </div>
+    <div class="panel" id="wEditor" hidden>
+      <div class="panel-h"><span id="wEditTitle">เพิ่ม Wallet</span></div>
+      <form id="wForm" class="form">
+        <input type="hidden" name="id">
+        <label>เหรียญ<input name="coin" required placeholder="EPIC" list="coinList" autocapitalize="characters"></label>
+        <label>ชื่อ (เช่น ชื่อ exchange / กระเป๋า)<input name="name" placeholder="Stack Wallet"></label>
+        <label class="wide">Address<input name="address" required autocomplete="off" spellcheck="false" placeholder="esXXXX…@epicbox.stackwallet.com (ไม่ต้องใส่ .ชื่อworker)"></label>
+        <p class="hint wide" id="wCheck"></p>
+        <div class="wide row"><button class="btn green" type="submit">บันทึก</button><button class="btn" type="button" id="wCancel">ยกเลิก</button></div>
+      </form>
+      <datalist id="coinList"></datalist>
+    </div>
+  </section>
+
+  <!-- Flight sheets -->
+  <section id="tab-fs" class="tab">
+    <div class="panel">
+      <div class="panel-h"><span>Flight Sheets</span><button class="btn small" id="fsNew">+ สร้างใหม่</button></div>
+      <div class="table-wrap">
+      <table class="list"><thead><tr><th></th><th>ชื่อ</th><th>เหรียญ</th><th>Miner</th><th>Algo</th><th>Pool</th><th>Wallet</th><th></th></tr></thead>
+        <tbody id="fsRows"></tbody></table>
+      </div>
+    </div>
+    <div class="panel" id="fsEditor" hidden>
+      <div class="panel-h"><span id="fsEditTitle">แก้ไข Flight Sheet</span></div>
+      <form id="fsForm" class="form">
+        <input type="hidden" name="id">
+        <label>ชื่อ<input name="name" required></label>
+        <label>เหรียญ<input name="coin" placeholder="PRL"></label>
+        <label>Miner<select name="miner"><option value="srbminer">SRBMiner-Multi</option><option value="custom">Custom (exe อื่น)</option></select></label>
+        <label>Algorithm<input name="algo" placeholder="pearlhash"></label>
+        <label class="wide">Pool<input name="pool" placeholder="sg.pearl.herominers.com:1200"></label>
+        <label>Wallet<select name="wallet_id" id="fsWalletSel"></select></label>
+        <label>Wallet / Template<input name="wallet" placeholder="%WAL%.%WORKER_NAME%"></label>
+        <p class="hint wide" id="fsWalletPreview"></p>
+        <label>Pool password<input name="password" placeholder="x"></label>
+        <label class="wide custom-only">Path ของโปรแกรมขุด<input name="exe_path" placeholder="C:\miners\lolMiner\lolMiner.exe"></label>
+        <label class="wide">Extra config / คำสั่งเพิ่ม<textarea name="extra" rows="3" placeholder="--disable-cpu"></textarea></label>
+        <label class="wide">Install URL (ใช้หาเวอร์ชัน)<input name="install_url"></label>
+        <p class="hint wide">ค่าจริงที่ใช้ขุดคือช่อง <b>Algorithm / Pool / Wallet</b> เสมอ · Extra config ใส่เฉพาะตัวเลือกเพิ่ม เช่น <code>--disable-cpu</code> (ถ้าใส่ <code>--wallet</code>/<code>--pool</code> ซ้ำ ระบบจะตัดออกให้) · เลือก wallet จากแท็บ Wallets แล้ว Template จะเป็น <code>%WAL%.%WORKER_NAME%</code> (<code>%WAL%</code> = address ของ wallet ที่เลือก) · หรือเลือก "พิมพ์เอง" แล้วใส่ address ตรง ๆ</p>
+        <div class="wide row"><button class="btn green" type="submit">บันทึก</button><button class="btn" type="button" id="fsCancel">ยกเลิก</button></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- OC -->
+  <section id="tab-oc" class="tab">
+    <div class="panel">
+      <div class="panel-h"><span>NVIDIA Overclocking</span><button class="btn small" type="button" id="ocNew">+ เพิ่มโปรไฟล์เหรียญ</button></div>
+      <div class="coin-chips" id="ocChips"></div>
+      <form id="ocForm">
+        <div class="form oc-meta">
+          <label>ชื่อโปรไฟล์<input name="name"></label>
+          <label id="ocCoinLbl">เหรียญ (ใช้อัตโนมัติเมื่อขุดเหรียญนี้)<input name="coin" list="ocCoinList" autocapitalize="characters" placeholder="EPIC"></label>
+          <p class="hint wide" id="ocInfo"></p>
+          <div class="wide row">
+            <button class="btn auto" type="button" id="ocAuto">✨ Auto set</button>
+            <button class="btn green" type="button" id="ocTest" hidden>🧪 ทดสอบ + ใช้ (≈5 นาที)</button>
+          </div>
+          <div class="wide autobox" id="ocAutoBox" hidden></div>
+        </div>
+        <datalist id="ocCoinList"></datalist>
+        <div class="table-wrap">
+        <table class="oc">
+          <thead><tr><th>GPU</th>
+            <th>Core Clock<small>offset MHz</small></th><th>Lock Core<small>MHz</small></th>
+            <th>Memory<small>offset MHz</small></th><th>Lock Mem<small>MHz</small></th>
+            <th>Fan<small>%</small></th><th>Power Limit<small>W</small></th></tr></thead>
+          <tbody id="ocRows"></tbody>
+        </table>
+        </div>
+        <div class="form">
+        <p class="hint wide linux-only">ตั้งได้ครบทุกช่องบนแฟลชไดร์ฟ (Linux + NVML): <b>Core/Memory offset, Lock Core, Lock Mem, Fan, Power Limit</b> · Memory offset ใช้หน่วยแบบ HiveOS (<b>2 เท่าของ Afterburner</b> เช่น Afterburner +1000 = กรอก 2000) · Fan ว่างหรือ 0 = ให้การ์ดคุมเอง · ค่าที่เกินช่วงที่การ์ดรับได้ระบบจะปรับลงให้เอง · แถว "ทุกการ์ด" = กรอกครั้งเดียวใช้กับทุก GPU · เมื่อเริ่มขุดหรือสลับ flight sheet ระบบจะเลือกโปรไฟล์ที่ตรงกับเหรียญให้เอง</p>
+        <p class="hint wide win-only">ใช้งานจริงบน Windows ได้ (nvidia-smi, ต้องเปิดแบบ Admin): <b>Lock Core, Lock Mem, Power Limit</b> · คอลัมน์สีเทา (Core/Memory offset, Fan) บันทึกลง <code>nvidia-oc.conf</code> แต่ต้องตั้งเองใน MSI Afterburner · แถว "ทุกการ์ด" = กรอกครั้งเดียวใช้กับทุก GPU · เมื่อเริ่มขุดหรือสลับ flight sheet ระบบจะเลือกโปรไฟล์ที่ตรงกับเหรียญให้เอง ถ้าไม่มีจะใช้ "ค่าเริ่มต้น"</p>
+        <div class="wide row">
+          <button class="btn" type="submit">บันทึก</button>
+          <button class="btn green" type="button" id="ocApply">บันทึก + ใช้ทันที</button>
+          <button class="btn red" type="button" id="ocReset">รีเซ็ต OC</button>
+          <button class="btn red" type="button" id="ocDel">ลบโปรไฟล์</button>
+          <span id="adminNote" class="muted"></span>
+        </div>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- Watchdog -->
+  <section id="tab-wd" class="tab">
+    <div class="panel">
+      <div class="panel-h"><span>Watchdog</span><span class="muted">rig.conf + autofan.conf</span></div>
+      <form id="wdForm" class="form">
+        <label class="check wide"><input type="checkbox" name="WD_ENABLED"> เปิด Watchdog</label>
+        <label class="check wide"><input type="checkbox" name="wd_restart_on_crash"> เริ่ม miner ใหม่อัตโนมัติเมื่อ miner ปิดตัวเอง</label>
+        <label>Hashrate ขั้นต่ำ<span class="inline"><input name="wd_minhash" type="number" step="any" min="0"><select name="wd_minhash_unit"><option>H</option><option>kH</option><option>MH</option><option>GH</option></select></span></label>
+        <label>รีสตาร์ท miner หลังจาก (นาที) <small>WD_MINER</small><input name="WD_MINER" type="number" min="0"></label>
+        <label>รีบูตเครื่องหลังจาก (นาที) <small>WD_REBOOT</small><input name="WD_REBOOT" type="number" min="0"></label>
+        <label class="check"><input type="checkbox" name="wd_reboot_enabled"> อนุญาตให้รีบูต<span class="win-only">&nbsp;Windows</span><span class="linux-only">เครื่อง</span></label>
+        <label>อุณหภูมิวิกฤต °C (หยุดขุด) <small>CRITICAL_TEMP</small><input name="CRITICAL_TEMP" type="number" min="0"></label>
+        <label class="check wide linux-only"><input type="checkbox" name="AF_ENABLED"> Autofan — ปรับพัดลมตามอุณหภูมิเป้าหมายเอง (แบบ HiveOS)</label>
+        <label class="linux-only">อุณหภูมิเป้าหมาย °C <small>TARGET_TEMP</small><input name="TARGET_TEMP" type="number" min="30" max="90"></label>
+        <label class="linux-only">พัดลมต่ำสุด % <small>MIN_FAN</small><input name="MIN_FAN" type="number" min="30" max="100"></label>
+        <label class="linux-only">พัดลมสูงสุด % <small>MAX_FAN</small><input name="MAX_FAN" type="number" min="30" max="100"></label>
+        <p class="hint wide">Hashrate ขั้นต่ำ = 0 คือไม่ตรวจ hashrate ต่ำ · ให้เวลาวอร์มอัพ 2 นาทีหลังเริ่ม miner</p>
+        <div class="wide row"><button class="btn green" type="submit">บันทึก</button></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- Log -->
+  <section id="tab-log" class="tab">
+    <div class="panel">
+      <div class="panel-h"><span>Miner Log</span><label class="check"><input type="checkbox" id="logFollow" checked> เลื่อนตามอัตโนมัติ</label></div>
+      <pre id="log" class="log"></pre>
+      <div class="muted small" id="cmdline"></div>
+    </div>
+  </section>
+
+  <!-- Settings -->
+  <section id="tab-settings" class="tab">
+    <div class="panel">
+      <div class="panel-h"><span>Miner</span></div>
+      <div class="form">
+        <div class="wide" id="installInfo">—</div>
+        <div class="wide row"><button class="btn" id="installBtn">⬇ ติดตั้ง / อัปเดต SRBMiner-Multi <span class="win-only">(Windows)</span><span class="linux-only">(Linux)</span></button><span class="muted" id="dlMsg"></span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-h"><span>Rig</span></div>
+      <form id="setForm" class="form">
+        <label>ชื่อ Worker <small>WORKER_NAME</small><input name="worker"></label>
+        <label class="check wide"><input type="checkbox" name="autostart_miner"> เริ่มขุดอัตโนมัติเมื่อเปิดโปรแกรม</label>
+        <label class="check wide"><input type="checkbox" name="apply_oc_on_start"> ใช้ค่า OC ทุกครั้งที่เริ่มขุด</label>
+        <label class="check wide win-only"><input type="checkbox" name="lan"> เปิดให้เข้าจากมือถือ/เครื่องอื่นใน LAN</label>
+        <label>รหัสผ่านเว็บ <span class="win-only">(จำเป็นเมื่อเปิด LAN)</span><span class="linux-only">(บันทึกลง dashboard.conf บนแฟลชด้วย)</span><input name="web_password" type="password" autocomplete="new-password"></label>
+        <div class="wide row"><button class="btn green" type="submit">บันทึก</button></div>
+      </form>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

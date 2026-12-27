@@ -1,0 +1,1221 @@
+"""HiveOS-style dashboard — server หลัก (Python stdlib ล้วน ไม่ต้องติดตั้งเพิ่ม) · Windows และ Linux (แฟลชไดร์ฟ Rig USB)
+
+รัน:  py -3 -m app.server         (Windows หรือดับเบิลคลิก start.bat)
+      python3 -m app.server --no-browser   (Linux · บนแฟลชไดร์ฟ systemd เปิดให้เอง)
+"""
+from __future__ import annotations
+
+import base64
+import collections
+import hmac
+import json
+import mimetypes
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import gpu as gpumod
+from . import hiveconf, oc_presets, oc_task
+from . import plat
+from .plat import USB, WINDOWS
+from .miner import Miner, bus_key, clean_extra, migrate_flight_sheet, version_from_url
+
+BASE = Path(__file__).resolve().parent.parent
+WEB = BASE / "web"
+HIVE = plat.HIVE
+DATA = plat.DATA
+DATA.mkdir(parents=True, exist_ok=True)
+SETTINGS_FILE = DATA / "settings.json"
+FS_FILE = DATA / "flightsheets.json"
+WALLETS_FILE = DATA / "wallets.json"
+OC_FILE = DATA / "oc_profiles.json"
+OC_KEYS = ("CLOCK", "LCLOCK", "MEM", "LMEM", "FAN", "PLIMIT")
+AUTOTEST_WARMUP = 45     # วินาที หลังตั้ง OC ก่อนเริ่มวัด
+AUTOTEST_SECONDS = 240   # วินาทีที่วัดความเสถียร/hashrate
+AUTOTEST_TEMP = 85       # °C ใช้เมื่อไม่ได้ตั้ง CRITICAL_TEMP
+WAL = "%WAL%"  # ใน flight sheet: แทนด้วย address ของ wallet ที่เลือก (แบบ HiveOS)
+
+UNITS = {"H": 1, "kH": 1e3, "MH": 1e6, "GH": 1e9}
+
+# ---------- หน้าที่ของการ์ดแต่ละใบ (ขุด / AI / แบ่งเวลา) ----------
+# mine = ขุดตลอด (Create-ai ไม่ใช้) · ai = ไว้รัน AI อย่างเดียว ไม่ขุด
+# auto = แบ่งเวลา: ขุดตอน AI ว่าง · Create-ai เริ่มงาน → หยุดขุดทันที · AI ว่างครบ RESUME_DELAY → ขุดต่อ
+ROLES = {"mine": "⛏️ ขุด", "ai": "🤖 AI", "auto": "🔁 แบ่งเวลา"}
+ROLES_FILE = DATA / "gpu_roles.json"  # Create-ai อ่านไฟล์นี้ (แสดงเฉพาะการ์ด ai/auto ให้เลือก)
+CREATE_AI = Path(os.environ.get("CREATE_AI_DIR", r"C:\TM_Code\Create-ai" if WINDOWS else "/nonexistent/create-ai"))
+COMFY_QUEUE = "http://127.0.0.1:8188/queue"  # (เดิม · คงไว้ให้โค้ดอื่นที่อ้างถึง)
+COMFY_PORTS = range(8188, 8196)  # ComfyUI ของ Create-ai: การ์ด N = พอร์ต 8188+N (รองรับสูงสุด 8 การ์ด)
+JOB_STALE = 600  # วินาทีที่งาน Create-ai ไม่มีความคืบหน้าแล้วถือว่าค้าง (ปล่อยการ์ดให้ขุด)
+RESUME_DELAY = 60  # วินาทีที่ AI ต้องว่างต่อเนื่องก่อนกลับมาขุด (งาน AI มีช่วงเว้นสั้นๆ ระหว่างขั้น)
+
+
+def _pid_alive(pid) -> bool:
+    """โปรเซสยังอยู่ไหม (Windows · ห้ามใช้ os.kill(pid, 0) บน Windows เพราะจะฆ่าโปรเซสนั้น)"""
+    if not WINDOWS:
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except (OSError, ValueError, TypeError):
+            return False
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def ai_busy() -> str:
+    """Create-ai กำลังใช้การ์ดจอไหม คืนเหตุผล ('' = ว่าง)
+    ① งานสร้างคลิปกำลังทำ (cache/job_status.json) ② ComfyUI มีคิว ③ ไฟล์จองการ์ดชั่วคราว (cache/gpu_busy.json)"""
+    if USB:  # แฟลชไดร์ฟ = เครื่องขุดล้วน ไม่มีงาน AI
+        return ""
+    try:
+        j = json.loads((CREATE_AI / "cache" / "job_status.json").read_text(encoding="utf-8"))
+        # 30/11/2026: งานที่ไม่มีความคืบหน้าเกิน JOB_STALE วิ = ค้าง ไม่นับว่าใช้การ์ด (งาน Shopee รอ ComfyUI ค้างจนหมดเวลา
+        # การ์ดว่าง 0% แต่ไม่กลับมาขุด · เดิม 1800 วิ) · ช่วงเรนเดอร์จริงดูจากคิว ComfyUI ด้านล่างอยู่แล้ว
+        if j.get("state") == "running" and time.time() - float(j.get("updated") or 0) < JOB_STALE \
+                and _pid_alive(j.get("pid")):
+            return f"Create-ai: {j.get('label') or j.get('kind') or 'กำลังสร้างงาน'}"
+    except (OSError, ValueError, TypeError):
+        pass
+    # ComfyUI ทุกการ์ด (29/11/2026): Create-ai เปิดการ์ดละตัว พอร์ต 8188+เลขการ์ด → 3090 อยู่ 8189 · เดิมดูแค่ 8188
+    import urllib.request
+    for port in COMFY_PORTS:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/queue", timeout=1.0) as r:
+                q = json.loads(r.read().decode("utf-8", "replace"))
+            if q.get("queue_running") or q.get("queue_pending"):
+                return f"ComfyUI (พอร์ต {port}) กำลังทำงาน"
+        except Exception:  # noqa: BLE001  พอร์ตนี้ไม่มี ComfyUI = ไม่ได้ใช้
+            continue
+    try:
+        b = json.loads((CREATE_AI / "cache" / "gpu_busy.json").read_text(encoding="utf-8"))
+        if float(b.get("until") or 0) > time.time():
+            return f"Create-ai: {b.get('what') or 'ใช้การ์ดจอ'}"
+    except (OSError, ValueError, TypeError):
+        pass
+    return ""
+
+# ---- 26/12/2026 (เจ้าของ): พักขุดเฉพาะการ์ดที่ AI ใช้จริง — เดิม ai_busy() ตอบรวมทั้งเครื่อง → การ์ด auto หยุดทุกใบ
+# แม้งานใช้การ์ดใบเดียว (เช่น คลิปปักตะกร้าใช้ 3060 Ti แต่ 3090 + 3060 สองใบว่างก็ไม่ขุด)
+GPU_ROLES_FILE = Path(r"C:\TM_Code\gpu_roles.json" if WINDOWS else "/nonexistent/gpu_roles.json")
+CREATE_AI_ROLES = ("big", "helper")   # การ์ดของงาน Create-ai (วิดีโอ 3090 · ตรวจ/พากย์ 3060 Ti) — จองตอนมีงาน/ถือ gpu_hold
+AI_PROCESS_NAMES = ("blender.exe", "ffmpeg")   # โปรแกรม AI/เรนเดอร์ที่ใช้การ์ดตรงๆ (นอก ComfyUI)
+
+
+def _smi(args: list[str]) -> list[list[str]]:
+    import subprocess
+    try:
+        out = subprocess.run(["nvidia-smi", *args, "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                             timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return [[c.strip() for c in l.split(",")] for l in out.splitlines() if l.strip()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def ai_busy_buses() -> tuple[set, str]:
+    """(PCI bus ของการ์ดที่ AI ใช้/จองอยู่ตอนนี้, เหตุผล) · ว่างทั้งหมด = (set(), '')
+    ① คิว ComfyUI พอร์ต 8188+เลขการ์ด → การ์ดใบนั้น ② งาน Create-ai กำลังทำ / gpu_hold → การ์ดหน้าที่ big + helper
+       และการ์ดที่ pid ของงานอยู่ ③ โปรแกรม blender/ffmpeg ที่เปิดบนการ์ด → การ์ดใบนั้น"""
+    if USB:  # แฟลชไดร์ฟ = เครื่องขุดล้วน ไม่มีงาน AI
+        return set(), ""
+    import urllib.request
+    rows = _smi(["--query-gpu=index,uuid,pci.bus_id"])
+    by_index = {r[0]: bus_key(r[2]) for r in rows if len(r) >= 3}
+    by_uuid = {r[1]: bus_key(r[2]) for r in rows if len(r) >= 3}
+    busy, why = set(), []
+    for port in COMFY_PORTS:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/queue", timeout=3.0) as r:
+                q = json.loads(r.read().decode("utf-8", "replace"))
+            if (q.get("queue_running") or q.get("queue_pending")) and str(port - 8188) in by_index:
+                busy.add(by_index[str(port - 8188)]); why.append(f"ComfyUI {port}")
+        except Exception as e:  # noqa: BLE001
+            # 26/12: a ComfyUI that is there but does not answer in time is working hard (TRELLIS) — treat its card as
+            # busy; only "connection refused" (no server on that port) means free. (Mining resumed on a card mid-TRELLIS.)
+            refused = isinstance(getattr(e, "reason", e), ConnectionRefusedError) or isinstance(e, ConnectionRefusedError)
+            if not refused and str(port - 8188) in by_index:
+                busy.add(by_index[str(port - 8188)]); why.append(f"ComfyUI {port} (ไม่ตอบ = กำลังทำงานหนัก)")
+            continue
+    job_pid, job = None, ""
+    try:
+        j = json.loads((CREATE_AI / "cache" / "job_status.json").read_text(encoding="utf-8"))
+        if j.get("state") == "running" and time.time() - float(j.get("updated") or 0) < JOB_STALE and _pid_alive(j.get("pid")):
+            job_pid, job = str(j.get("pid")), f"Create-ai: {j.get('label') or j.get('kind') or 'งาน'}"
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        b = json.loads((CREATE_AI / "cache" / "gpu_busy.json").read_text(encoding="utf-8"))
+        if float(b.get("until") or 0) > time.time():
+            job = job or f"Create-ai: {b.get('what') or 'ใช้การ์ดจอ'}"
+    except (OSError, ValueError, TypeError):
+        pass
+    if job:
+        try:
+            cards = json.loads(GPU_ROLES_FILE.read_text(encoding="utf-8")).get("cards", {})
+            for u, c in cards.items():
+                if c.get("role") in CREATE_AI_ROLES and u in by_uuid:
+                    busy.add(by_uuid[u])
+        except (OSError, ValueError):
+            busy.update(by_index.values())   # อ่านตารางหน้าที่ไม่ได้ → ปลอดภัยไว้ก่อน: จองทุกใบ
+        why.append(job)
+    for r in _smi(["--query-compute-apps=gpu_bus_id,pid,process_name"]):
+        if len(r) < 3:
+            continue
+        name = r[2].lower().replace("\\", "/").rsplit("/", 1)[-1]
+        if (job_pid and r[1] == job_pid) or any(name.startswith(n) for n in AI_PROCESS_NAMES):
+            busy.add(bus_key(r[0])); why.append(name)
+    return busy, " · ".join(dict.fromkeys(why))
+
+
+DEFAULT_SETTINGS = {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "web_password": "",            # ตั้งเมื่อเปิดให้เข้าจากเครื่องอื่นใน LAN
+    "autostart_miner": False,      # เริ่มขุดทันทีเมื่อเปิดโปรแกรม (เหมือน HiveOS ตอนบูต)
+    "apply_oc_on_start": True,
+    "active_fs": None,
+    "wd_minhash": 0,               # 0 = ไม่ตรวจ hashrate ต่ำ
+    "wd_minhash_unit": "MH",
+    "wd_reboot_enabled": False,    # รีบูต Windows เมื่อ hashrate ต่ำนานเกิน WD_REBOOT นาที
+    "wd_restart_on_crash": True,
+    "gpu_roles": {},               # {PCI bus: mine/ai/auto} · ไม่ได้ตั้ง = ขุด (แบบเดิม)
+}
+
+
+def load_json(p: Path, default):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def save_json(p: Path, data) -> None:
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+
+
+def _fmt_hash(h: float) -> str:
+    for u in ("H/s", "kH/s", "MH/s", "GH/s"):
+        if h < 1000:
+            return f"{h:.2f} {u}"
+        h /= 1000
+    return f"{h:.2f} TH/s"
+
+
+def apply_oc(state: "State") -> list[str]:
+    """Admin: ใช้ nvidia-smi ตรง ๆ · ไม่ใช่ Admin (เปิดจาก RTX 3090 Manager): ผ่าน Scheduled Task"""
+    if gpumod.is_admin():
+        gpus = state.gpus or gpumod.query()
+        return gpumod.apply_oc(state.oc(), len(gpus), gpus)
+    return oc_task.run_via_task("apply")
+
+
+class State:
+    def __init__(self):
+        self.settings = {**DEFAULT_SETTINGS, **load_json(SETTINGS_FILE, {})}
+        self.flightsheets: list[dict] = load_json(FS_FILE, [])
+        self.miner = Miner(BASE)
+        self.gpus: list[dict] = []
+        self.stats: dict = self.miner.stats()
+        self.history = collections.deque(maxlen=8640)  # 24 ชม. ทุก 10 วินาที
+        self.events = collections.deque(maxlen=200)
+        self.low_since: float | None = None
+        self.critical_stop = False
+        self.boot = time.time()
+        self.lock = threading.RLock()
+        self.oc_ready = gpumod.is_admin() or oc_task.task_exists()
+        self.autotest: dict = {"running": False}
+        self.mine_wanted = False      # ผู้ใช้สั่งขุดไว้ (ปุ่มเริ่มขุด/autostart) · หยุดเอง = False
+        self.role_stopped = False     # ระบบหยุด miner เองเพราะไม่มีการ์ดให้ขุด (AI ใช้อยู่) → ว่างแล้วเริ่มให้เอง
+        self.ai_reason = ""
+        self.ai_last_busy = 0.0
+        self.ai_bus_last = {}          # PCI bus → เวลาที่ AI ใช้การ์ดใบนั้นล่าสุด (พักขุดรายใบ)
+        self.ai_buses = set()
+        self.oc_reset_for_ai = False  # คืนค่า OC ให้ AI แล้ว → ตอนกลับมาขุดต้องใส่ OC ใหม่
+        self.gpus_seen = False
+        self._import_hive_flightsheet()
+        if any([migrate_flight_sheet(f) for f in self.flightsheets if f.get("miner") == "srbminer"]):
+            self.save_fs()
+        self.wallets: list[dict] = load_json(WALLETS_FILE, None)
+        if self.wallets is None:
+            self._seed_wallets()
+        self.oc_profiles: list[dict] = load_json(OC_FILE, None)
+        if not self.oc_profiles:
+            cur = self.oc()
+            self.oc_profiles = [{"id": "default", "name": "ค่าเริ่มต้น", "coin": "",
+                                 **{k: cur.get(k, "") for k in OC_KEYS}}]
+            self.save_oc_profiles()
+
+    # ---------- OC profiles (ต่อเหรียญ) ----------
+    def save_oc_profiles(self):
+        save_json(OC_FILE, self.oc_profiles)
+
+    def oc_profile_for(self, fs: dict | None) -> dict:
+        coin = ((fs or {}).get("coin") or "").strip().upper()
+        match = next((p for p in self.oc_profiles if coin and p.get("coin") == coin), None)
+        return match or next(p for p in self.oc_profiles if p["id"] == "default")
+
+    # ---------- Auto set: ค่าแนะนำ + ทดสอบความเสถียร ----------
+    def algo_for_coin(self, coin: str) -> str:
+        coin = (coin or "").upper()
+        fs = self.active_fs()
+        if fs and coin and (fs.get("coin") or "").upper() == coin:
+            return fs.get("algo") or ""
+        f = next((f for f in self.flightsheets if (f.get("coin") or "").upper() == coin and f.get("algo")), None)
+        return (f or {}).get("algo") or oc_presets.COIN_ALGO.get(coin, "")
+
+    def oc_suggest(self, coin: str) -> dict:
+        if not coin:  # โปรไฟล์ค่าเริ่มต้น → ใช้เหรียญของ flight sheet ที่ใช้อยู่
+            coin = ((self.active_fs() or {}).get("coin") or "").upper()
+        algo = self.algo_for_coin(coin)
+        gpus = self.gpus or gpumod.query()
+        if not gpus:
+            raise RuntimeError("อ่านข้อมูล GPU ไม่ได้ (nvidia-smi)")
+        per = [oc_presets.suggest(algo, g) for g in gpus]
+        join = lambda k: " ".join(str(x[k]) for x in per) if any(x[k] for x in per) else ""
+        vals = {k: join(k) for k in ("LCLOCK", "LMEM", "PLIMIT")}
+        for k, v in vals.items():  # ทุกการ์ดค่าเดียวกัน → เก็บค่าเดียว
+            if v and len(set(v.split())) == 1:
+                vals[k] = v.split()[0]
+        return {"coin": coin, "algo": algo, "values": {**vals, "CLOCK": "", "MEM": "", "FAN": ""},
+                "kind": per[0]["kind"], "note": per[0]["note"], "known": per[0]["known"],
+                "gpus": [g.get("name") for g in gpus]}
+
+    def autotest_start(self, pid: str, vals: dict) -> None:
+        if self.autotest.get("running"):
+            raise RuntimeError("กำลังทดสอบอยู่แล้ว")
+        p = next((x for x in self.oc_profiles if x["id"] == pid), None)
+        if not p:
+            raise RuntimeError("บันทึกโปรไฟล์ก่อนแล้วค่อยทดสอบ")
+        fs = self.active_fs()
+        if self.oc_profile_for(fs)["id"] != pid:
+            raise RuntimeError(f"ทดสอบได้เฉพาะโปรไฟล์ของ flight sheet ที่กำลังใช้ — 🚀 สลับไปขุด {p.get('coin') or 'เหรียญนั้น'} ก่อน")
+        if not self.miner.running:
+            raise RuntimeError("ต้องกำลังขุดอยู่จึงจะทดสอบได้ — กด ▶ เริ่มขุดก่อน")
+        if not self.oc_ready:
+            raise RuntimeError("ยังตั้ง OC ไม่ได้ — รัน setup-oc-task.bat แบบ Run as administrator ก่อน")
+        self.autotest = {"running": True, "profile": pid, "phase": "เริ่ม", "progress": 0, "log": [],
+                         "result": None, "started": time.time()}
+        threading.Thread(target=self._autotest_run, args=(p, {k: vals.get(k, "") for k in OC_KEYS}),
+                         daemon=True).start()
+
+    def _autotest_run(self, p: dict, new: dict):
+        st = self.autotest
+        say = lambda m: (st["log"].append(m), st.update(phase=m))
+        old = {k: p.get(k, "") for k in OC_KEYS}
+        now = time.time()
+        base = [h[1] for h in self.history if h[0] >= now - 600 and h[1] > 0]
+        baseline = sum(base) / len(base) if base else 0.0
+        try:
+            crit = float(self.autofan().get("CRITICAL_TEMP") or 0) or AUTOTEST_TEMP
+        except ValueError:
+            crit = AUTOTEST_TEMP
+        crit = min(crit, AUTOTEST_TEMP)
+        fail, samples = None, []
+        try:
+            with self.lock:
+                say(f"ตั้งค่าใหม่: Lock Core {new['LCLOCK'] or 'เดิม'} · Lock Mem {new['LMEM'] or 'เดิม'} · PL {new['PLIMIT']}W")
+                self.apply_oc_profile({**p, **new})
+            proc0, hw0 = self.miner.proc, self.stats.get("hw_errors", 0)
+            say(f"รอการ์ดนิ่ง {AUTOTEST_WARMUP} วินาที…")
+            t_end_warm = time.time() + AUTOTEST_WARMUP
+            while time.time() < t_end_warm:
+                time.sleep(1)
+                st["progress"] = (time.time() - st["started"]) / (AUTOTEST_WARMUP + AUTOTEST_SECONDS)
+            say(f"กำลังวัด hashrate / อุณหภูมิ / error {AUTOTEST_SECONDS // 60} นาที…")
+            t_end = time.time() + AUTOTEST_SECONDS
+            while time.time() < t_end and not fail:
+                time.sleep(3)
+                st["progress"] = min(0.99, (time.time() - st["started"]) / (AUTOTEST_WARMUP + AUTOTEST_SECONDS))
+                if not self.miner.running or self.miner.proc is not proc0:
+                    fail = "miner ปิดตัวหรือถูกรีสตาร์ทระหว่างทดสอบ (การ์ดไม่เสถียร)"
+                elif not self.gpus:
+                    fail = "GPU หายจากระบบ (ไดรเวอร์ crash)"
+                elif any((g.get("temperature_gpu") or 0) >= crit for g in self.gpus):
+                    fail = f"GPU ร้อนเกิน {crit:.0f}°C"
+                elif self.stats.get("hw_errors", 0) > hw0:
+                    fail = f"มี hardware/compute error {self.stats['hw_errors'] - hw0} ครั้ง (OC แรงเกินไป)"
+                else:
+                    samples.append(self.stats.get("total", 0.0))
+            nz = [x for x in samples if x > 0]
+            avg = sum(nz) / len(nz) if nz else 0.0
+            if not fail and not nz:
+                fail = "ไม่มี hashrate ในช่วงทดสอบเลย (EPIC สลับ algorithm ทุก block — ลองกดทดสอบอีกครั้ง)"
+            if not fail and baseline and avg < baseline * 0.97:
+                fail = f"เสถียรแต่แรงน้อยกว่าเดิม ({_fmt_hash(avg)} < เดิม {_fmt_hash(baseline)})"
+        except Exception as e:  # noqa: BLE001
+            fail = f"ผิดพลาด: {e}"
+        if fail:
+            say(f"❌ ไม่ผ่าน: {fail} — คืนค่า OC เดิม")
+            try:
+                with self.lock:
+                    self.apply_oc_profile({**p, **old})
+                    if not self.miner.running and not self.critical_stop:
+                        ids, any_gpu = self.mining_targets()
+                        if any_gpu:
+                            self.miner.start(self.resolve_fs(self.active_fs()), self.worker(), ids)
+                            self.event("start", "เริ่ม miner ใหม่หลังทดสอบ OC ไม่ผ่าน")
+            except Exception as e:  # noqa: BLE001
+                say(f"⚠ คืนค่าเดิมไม่สำเร็จ: {e}")
+            st.update(running=False, result="fail", message=fail, progress=1)
+        else:
+            with self.lock:
+                for x in self.oc_profiles:
+                    if x["id"] == p["id"]:
+                        x.update(new)
+                self.save_oc_profiles()
+            msg = f"ผ่าน — hashrate เฉลี่ย {_fmt_hash(avg)}" + (f" (เดิม {_fmt_hash(baseline)})" if baseline else "")
+            say("✅ " + msg + " · บันทึกลงโปรไฟล์แล้ว")
+            st.update(running=False, result="ok", message=msg, progress=1)
+        self.event("oc", f"Auto set OC: {st['phase']}")
+
+    def apply_oc_profile(self, p: dict) -> None:
+        """เขียนโปรไฟล์ลง nvidia-oc.conf (ไฟล์ที่ OC task อ่าน) แล้วสั่งใช้"""
+        hiveconf.write_conf(HIVE / "nvidia-oc.conf", {k: p.get(k, "") for k in OC_KEYS})
+        self.settings["oc_applied"] = p["id"]
+        self.save_settings()
+        self.event("oc", f"ใช้โปรไฟล์ OC \"{p['name']}\"")
+        for line in apply_oc(self):
+            self.event("oc", line)
+
+    # ---------- wallets ----------
+    def save_wallets(self):
+        save_json(WALLETS_FILE, self.wallets)
+
+    def _seed_wallets(self):
+        """ครั้งแรก: ดึง wallet ที่พิมพ์ไว้ใน flight sheet มาเป็นรายการ Wallets แล้วผูก flight sheet ด้วย %WAL%"""
+        self.wallets = []
+        changed = False
+        for f in self.flightsheets:
+            w = (f.get("wallet") or "").strip()
+            if not w or f.get("wallet_id") or "%" in w:
+                continue
+            # ชื่อ worker = หลังจุดสุดท้าย (address แบบ es…@epicbox.stackwallet.com มีจุดในตัว)
+            addr, dot, suffix = w.rpartition(".")
+            if not addr:
+                addr, suffix = w, ""
+            coin = (f.get("coin") or "").upper()
+            found = next((x for x in self.wallets if x["address"] == addr and x["coin"] == coin), None)
+            if not found:
+                found = {"id": uuid.uuid4().hex[:8], "coin": coin, "name": f.get("name") or coin, "address": addr}
+                self.wallets.append(found)
+            f["wallet_id"] = found["id"]
+            f["wallet"] = WAL + dot + suffix
+            changed = True
+        self.save_wallets()
+        if changed:
+            self.save_fs()
+
+    def wallet_by_id(self, wid) -> dict | None:
+        return next((w for w in self.wallets if w["id"] == wid), None) if wid else None
+
+    def resolve_fs(self, fs: dict) -> dict:
+        """คืน flight sheet ที่แทน %WAL% ด้วย address จริงแล้ว (ใช้ตอนสั่ง miner)"""
+        out = dict(fs)
+        tpl = out.get("wallet") or ""
+        if WAL in tpl:
+            w = self.wallet_by_id(out.get("wallet_id"))
+            if not w:
+                raise RuntimeError(f"flight sheet \"{fs.get('name')}\" ยังไม่ได้เลือก wallet (หรือ wallet ถูกลบไปแล้ว)")
+            out["wallet"] = tpl.replace(WAL, w["address"])
+        return out
+
+    def fs_using_wallet(self, wid) -> list[dict]:
+        return [f for f in self.flightsheets if f.get("wallet_id") == wid and WAL in (f.get("wallet") or "")]
+
+    # ---------- config ----------
+    def rig(self) -> dict:
+        return hiveconf.read_conf(HIVE / "rig.conf")
+
+    def oc(self) -> dict:
+        return hiveconf.read_conf(HIVE / "nvidia-oc.conf")
+
+    def autofan(self) -> dict:
+        return hiveconf.read_conf(HIVE / "autofan.conf")
+
+    def worker(self) -> str:
+        return self.rig().get("WORKER_NAME") or socket.gethostname()
+
+    def save_settings(self):
+        save_json(SETTINGS_FILE, self.settings)
+
+    def save_fs(self):
+        save_json(FS_FILE, self.flightsheets)
+
+    def _import_hive_flightsheet(self):
+        wallet_path = HIVE / "wallet.conf"
+        wallet = hiveconf.read_conf(wallet_path)
+        if wallet.get("CUSTOM_MINER") and not any(f.get("id") == "imported" for f in self.flightsheets):
+            fs = hiveconf.flight_sheet_from_wallet(wallet, wallet_path)
+            self.flightsheets.insert(0, fs)
+            self.save_fs()
+            if not self.settings.get("active_fs"):
+                self.settings["active_fs"] = fs["id"]
+                self.save_settings()
+            self.event("info", f"นำเข้า flight sheet \"{fs['name']}\" จาก HiveOS wallet.conf")
+
+    def active_fs(self) -> dict | None:
+        fid = self.settings.get("active_fs")
+        return next((f for f in self.flightsheets if f["id"] == fid), None)
+
+    def event(self, level: str, msg: str):
+        self.events.appendleft({"t": time.time(), "level": level, "msg": msg})
+        print(f"[{level}] {msg}", flush=True)
+
+    def write_hive_wallet(self, fs: dict):
+        """เขียน flight sheet ที่ใช้งานกลับเป็น wallet.conf รูปแบบ HiveOS"""
+        if fs.get("miner") != "srbminer":
+            return
+        try:
+            fs = self.resolve_fs(fs)
+        except RuntimeError:
+            return
+        hiveconf.write_conf(HIVE / "wallet.conf", {
+            "CUSTOM_MINER": "srbminer_custom",
+            "CUSTOM_INSTALL_URL": fs.get("install_url", ""),
+            "CUSTOM_ALGO": fs.get("algo", ""),
+            "CUSTOM_TEMPLATE": fs.get("wallet", ""),
+            "CUSTOM_URL": fs.get("pool", ""),
+            "CUSTOM_PASS": fs.get("password", "x"),
+            "CUSTOM_USER_CONFIG": fs.get("extra", ""),
+        }, header=f'### FLIGHT SHEET "{fs.get("name", "")}" ###')
+
+    # ---------- หน้าที่ของการ์ด ----------
+    def role_of(self, g: dict) -> str:
+        if USB:
+            return "mine"
+        return (self.settings.get("gpu_roles") or {}).get(bus_key(g.get("pci_bus_id")), "mine")
+
+    def set_role(self, pci_bus_id: str, role: str) -> None:
+        if USB:
+            raise ValueError("แฟลชไดร์ฟเป็นเครื่องขุดล้วน — การ์ดทุกใบขุดเสมอ")
+        if role not in ROLES:
+            raise ValueError("หน้าที่ไม่ถูกต้อง")
+        roles = dict(self.settings.get("gpu_roles") or {})
+        roles[bus_key(pci_bus_id)] = role
+        self.settings["gpu_roles"] = roles
+        self.save_settings()
+        self.write_roles_file()
+        g = next((x for x in self.gpus if bus_key(x.get("pci_bus_id")) == bus_key(pci_bus_id)), {})
+        self.event("info", f"GPU{g.get('index', '?')} {str(g.get('name', '')).replace('NVIDIA GeForce ', '')}: "
+                           f"ตั้งหน้าที่เป็น {ROLES[role]}")
+        self.apply_roles()
+
+    def write_roles_file(self) -> None:
+        """ไฟล์ให้ Create-ai อ่าน: การ์ดไหนขุดตลอด (ไม่ให้ AI ใช้) การ์ดไหนให้ AI ใช้ได้"""
+        if USB:
+            return
+        try:
+            gpus = {bus_key(g.get("pci_bus_id")): {"index": g.get("index"), "name": g.get("name"),
+                                                   "role": self.role_of(g)} for g in self.gpus}
+            save_json(ROLES_FILE, {"roles": self.settings.get("gpu_roles") or {}, "gpus": gpus,
+                                   "updated": time.time()})
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def write_mining_status(self) -> None:
+        """การ์ดที่กำลังขุดอยู่จริงตอนนี้ (PCI bus) → Create-ai รอจนการ์ดของมันไม่อยู่ในรายการก่อนโหลดโมเดล"""
+        if USB:  # ไม่มี Create-ai · ไม่เขียนไฟล์ทุก 3 วินาที (แฟลชสึก)
+            return
+        buses: list[str] = []
+        if self.miner.running:
+            if self.miner.gpu_ids is None:
+                buses = [bus_key(g.get("pci_bus_id")) for g in self.gpus]
+            else:
+                inv = {v: k for k, v in self.miner.list_devices().items()}
+                buses = [inv[i] for i in self.miner.gpu_ids if i in inv]
+        try:
+            # ai_ready (30/11/2026): AI ขอการ์ดแล้ว + miner หยุดบนการ์ดแบ่งเวลา + คืนค่า OC เสร็จ (oc_for_ai ทำในรอบเดียวกันก่อน
+            # เขียนไฟล์นี้) → Create-ai รอค่านี้ก่อนโหลดโมเดล (เดิมโหลดทันทีขณะ miner ยังขุด + ล็อก clock → 3090 ค้าง)
+            auto_bus = {bus_key(g.get("pci_bus_id")) for g in self.gpus if self.role_of(g) == "auto"}
+            save_json(DATA / "mining_status.json", {"mining_buses": buses, "updated": time.time(),
+                                                    "ai_busy": self.ai_reason,
+                                                    "ai_buses": sorted(self.ai_buses),
+                                                    "ai_ready": bool(self.ai_reason) and not (set(buses) & auto_bus & set(self.ai_buses))
+                                                    and not (self.miner.running and not self.gpus)})
+        except Exception:  # noqa: BLE001
+            pass
+
+    def mining_targets(self) -> tuple[list[int] | None, bool]:
+        """(รหัสการ์ด SRBMiner ที่ให้ขุด หรือ None = ทุกใบ, มีการ์ดให้ขุดไหม)
+        ขุด = หน้าที่ mine + หน้าที่ auto ตอน AI ว่าง · ai = ไม่ขุดเลย"""
+        paused = time.time() - self.ai_last_busy < RESUME_DELAY
+        if not self.gpus:  # อ่านการ์ดไม่ได้: AI ใช้อยู่ = ไม่ขุด (เดิมขุดทุกใบทับงาน AI) · AI ว่าง = ขุดทุกใบ
+            return ([], False) if paused else (None, True)
+        def card_paused(g):   # 26/12/2026: พักเฉพาะการ์ดที่ AI ใช้ภายใน RESUME_DELAY วินาทีล่าสุด
+            return time.time() - self.ai_bus_last.get(bus_key(g.get("pci_bus_id")), 0.0) < RESUME_DELAY
+        want = [g for g in self.gpus if self.role_of(g) == "mine" or (self.role_of(g) == "auto" and not card_paused(g))]
+        if not want:
+            return [], False
+        if len(want) == len(self.gpus):
+            return None, True
+        devs = self.miner.list_devices()
+        ids = sorted({devs[bus_key(g.get("pci_bus_id"))] for g in want if bus_key(g.get("pci_bus_id")) in devs})
+        if not ids:  # จับคู่การ์ดกับ SRBMiner ไม่ได้ → ปลอดภัยไว้ก่อน: ไม่ขุด (ไม่แย่งการ์ด AI)
+            return [], False
+        return ids, True
+
+    def apply_roles(self) -> None:
+        """เรียกทุกรอบ loop: AI เริ่มใช้การ์ด → หยุดขุดการ์ดแบ่งเวลา · AI ว่างครบ RESUME_DELAY → ขุดต่อ"""
+        if not self.gpus or any(self.role_of(g) == "auto" for g in self.gpus):
+            buses, reason = ai_busy_buses()
+            if reason and not buses:            # มีงานแต่ระบุการ์ดไม่ได้ → ปลอดภัยไว้ก่อน: ทุกใบ
+                buses = {bus_key(g.get("pci_bus_id")) for g in self.gpus}
+        else:
+            buses, reason = set(), ""
+        now = time.time()
+        for b in buses:
+            self.ai_bus_last[b] = now
+        self.ai_buses = buses
+        if reason:
+            if not self.ai_reason:
+                self.event("info", f"AI เริ่มใช้การ์ด ({reason}) — พักการขุดบนการ์ดแบ่งเวลา")
+            self.ai_last_busy = time.time()
+        elif self.ai_reason:
+            self.event("info", f"AI ว่างแล้ว — จะกลับมาขุดใน {RESUME_DELAY} วินาที ถ้ายังว่างอยู่")
+        self.ai_reason = reason
+        if not self.mine_wanted or self.critical_stop or self.autotest.get("running"):
+            return
+        fs = self.active_fs()
+        if not fs:
+            return
+        ids, any_gpu = self.mining_targets()
+        if not any_gpu:
+            if self.miner.running:
+                self.miner.stop()
+                self.event("stop", "พักขุด: ไม่มีการ์ดที่ตั้งให้ขุดตอนนี้ (AI ใช้อยู่ / ตั้งเป็น AI ทั้งหมด)")
+                self.oc_for_ai()
+            self.role_stopped = True
+            return
+        if self.miner.running and ids != self.miner.gpu_ids:
+            self.event("restart", "เปลี่ยนการ์ดที่ขุด: " + ("ทุกใบ" if ids is None else f"SRBMiner GPU {ids}"))
+            self.miner.restart(self.resolve_fs(fs), self.worker(), ids)
+        elif not self.miner.running and self.role_stopped:
+            self.role_stopped = False
+            if self.oc_reset_for_ai and self.settings.get("apply_oc_on_start"):  # ใส่ OC ขุดกลับก่อนเริ่ม miner
+                self.oc_reset_for_ai = False
+                try:
+                    self.apply_oc_profile(self.oc_profile_for(fs))
+                except Exception as e:  # noqa: BLE001
+                    self.event("warn", f"ใส่ OC กลับไม่สำเร็จ: {e}")
+            self.miner.start(self.resolve_fs(fs), self.worker(), ids)
+            self.event("start", "กลับมาขุดต่อ (AI ว่างแล้ว)")
+
+    def oc_for_ai(self) -> None:
+        """29/11/2026: OC ขุดล็อกแรม 3090 ที่ 5001 MHz (ปกติ 9751) + core 1650 → งานวิดีโอ AI ช้าลงมาก
+        AI ใช้การ์ด = คืนค่าปกติ (clock/แรม/power limit เดิม) · กลับมาขุด = ใส่ OC ขุดกลับ (apply_roles)"""
+        if not self.settings.get("oc_applied"):
+            return
+        try:
+            log = gpumod.reset_oc(self.gpus) if gpumod.is_admin() else oc_task.run_via_task("reset")
+            self.oc_reset_for_ai = True
+            self.event("oc", "คืนค่า OC ปกติให้งาน AI: " + " · ".join(log))
+        except Exception as e:  # noqa: BLE001
+            self.event("warn", f"คืนค่า OC ให้ AI ไม่สำเร็จ: {e}")
+
+    # ---------- การขุด ----------
+    def start_mining(self, reason="ผู้ใช้สั่ง"):
+        fs = self.active_fs()
+        if not fs:
+            raise RuntimeError("ยังไม่ได้เลือก flight sheet")
+        rfs = self.resolve_fs(fs)
+        if self.settings.get("apply_oc_on_start"):
+            self.apply_oc_profile(self.oc_profile_for(fs))
+        self.critical_stop = False
+        self.low_since = None
+        self.mine_wanted = True
+        ids, any_gpu = self.mining_targets()
+        if not any_gpu:  # การ์ดทุกใบตั้งเป็น AI หรือ AI กำลังใช้การ์ดแบ่งเวลา → รอ แล้วเริ่มให้เอง
+            self.role_stopped = True
+            self.event("info", f"รอเริ่มขุด ({reason}): ตอนนี้ไม่มีการ์ดที่ให้ขุด — จะเริ่มเองเมื่อ AI ว่าง")
+            return
+        self.role_stopped = False
+        self.miner.start(rfs, self.worker(), ids)
+        self.event("start", f"เริ่มขุด \"{fs['name']}\" ({reason})"
+                            + ("" if ids is None else f" · เฉพาะ SRBMiner GPU {ids}"))
+
+    def stop_mining(self, reason="ผู้ใช้สั่ง"):
+        was = self.miner.running
+        self.miner.stop()
+        self.low_since = None
+        self.mine_wanted = False
+        self.role_stopped = False
+        if was:
+            self.event("stop", f"หยุดขุด ({reason})")
+
+    def restart_mining(self, reason="ผู้ใช้สั่ง"):
+        fs = self.active_fs()
+        if not fs:
+            raise RuntimeError("ยังไม่ได้เลือก flight sheet")
+        rfs = self.resolve_fs(fs)
+        self.event("restart", f"รีสตาร์ท miner ({reason})")
+        prof = self.oc_profile_for(fs)
+        if self.settings.get("apply_oc_on_start") and self.settings.get("oc_applied") != prof["id"]:
+            self.miner.stop()  # เปลี่ยนเหรียญ → เปลี่ยน OC ก่อนเริ่ม miner ใหม่
+            self.apply_oc_profile(prof)
+        self.mine_wanted = True
+        ids, any_gpu = self.mining_targets()
+        if not any_gpu:
+            self.miner.stop()
+            self.role_stopped = True
+            return
+        self.miner.restart(rfs, self.worker(), ids)
+
+    # ---------- loop ----------
+    def loop(self):
+        last_hist = 0.0
+        was_running = False
+        while True:
+            try:
+                # 30/11/2026: nvidia-smi ใต้โหลดช้า ~8 วิ เกิน timeout → ได้รายการว่าง → ไม่มีการ์ด "แบ่งเวลา" → ai_busy ว่าง
+                # → ขุดทุกการ์ดทับงาน AI จน 3090 ค้าง (nvlddmkm 153) · อ่านไม่ได้ = ใช้รายการล่าสุดที่อ่านได้
+                fresh = gpumod.query()
+                if fresh:
+                    self.gpus, self.gpus_fail = fresh, 0
+                else:
+                    self.gpus_fail = getattr(self, 'gpus_fail', 0) + 1
+                self.stats = self.miner.stats()
+                now = time.time()
+                if now - last_hist >= 10:
+                    last_hist = now
+                    power = sum((g.get("power_draw") or 0) for g in self.gpus)
+                    self.history.append([int(now), round(self.stats["total"], 3), round(power, 1)])
+                self._autofan()
+                self._watchdog(was_running)
+                with self.lock:
+                    self.apply_roles()
+                    self.write_mining_status()
+                    if not self.gpus_seen and self.gpus:
+                        self.gpus_seen = True
+                        self.write_roles_file()  # ชื่อ/ลำดับการ์ดล่าสุดให้ Create-ai
+                was_running = self.miner.running
+            except Exception:
+                traceback.print_exc()
+            time.sleep(3)
+
+    def _autofan(self):
+        af = self.autofan()
+        if not WINDOWS:
+            self._fan_control(af)
+        try:
+            crit = float(af.get("CRITICAL_TEMP") or 0)
+        except ValueError:
+            crit = 0
+        if not crit or not self.miner.running:
+            return
+        hot = [g for g in self.gpus if (g.get("temperature_gpu") or 0) >= crit]
+        if hot:
+            self.critical_stop = True
+            self.stop_mining(f"GPU{hot[0]['index']} ร้อนถึง {hot[0]['temperature_gpu']:.0f}°C ≥ CRITICAL_TEMP {crit:.0f}°C")
+            self.event("danger", "หยุดขุดเพราะอุณหภูมิวิกฤต (autofan.conf) — กดเริ่มขุดใหม่เมื่อเย็นลงแล้ว")
+
+    def _fan_control(self, af: dict) -> None:
+        """Linux: คุมพัดลมตามอุณหภูมิเป้าหมายแบบ HiveOS autofan (ENABLED/TARGET_TEMP/MIN_FAN/MAX_FAN ใน autofan.conf)
+        ทุกรอบ loop (3 วิ) ขยับทีละนิด: ร้อนกว่าเป้า → เพิ่มเร็ว · เย็นกว่าเป้า → ลดช้า ๆ (กันพัดลมแกว่ง)"""
+        from . import nvml_oc
+        def num(k, d):
+            try:
+                return float(af.get(k) or d)
+            except ValueError:
+                return d
+        on = af.get("ENABLED") == "1" and num("TARGET_TEMP", 0) > 0 and gpumod.is_admin()
+        fans = getattr(self, "fan_cmd", {})
+        self.fan_cmd = fans
+        if not on:
+            if fans:  # เพิ่งปิด autofan → คืนพัดลมให้การ์ดคุมเอง
+                for bus in list(fans):
+                    nvml_oc.set_fan_quiet(bus, None)
+                fans.clear()
+                self.event("info", "ปิด autofan — คืนพัดลมให้การ์ดคุมเอง")
+            return
+        target, lo, hi = num("TARGET_TEMP", 60), num("MIN_FAN", 30), num("MAX_FAN", 100)
+        lo, hi = max(30, min(lo, 100)), max(30, min(hi, 100))
+        for g in self.gpus:
+            t, bus = g.get("temperature_gpu"), g.get("pci_bus_id")
+            if not isinstance(t, (int, float)) or not bus:
+                continue
+            cur = fans.get(bus)
+            if cur is None:
+                cur = g.get("fan_speed") if isinstance(g.get("fan_speed"), (int, float)) else lo
+            err = t - target
+            step = max(-2.0, min(8.0, err * (1.5 if err > 0 else 0.5))) if abs(err) >= 1 else 0
+            new = max(lo, min(hi, cur + step))
+            if bus not in fans or abs(new - cur) >= 1:
+                if nvml_oc.set_fan_quiet(bus, int(round(new))):
+                    if bus not in fans:
+                        self.event("info", f"autofan คุมพัดลม GPU{g['index']} (เป้า {target:.0f}°C · {lo:.0f}–{hi:.0f}%)")
+                    fans[bus] = new
+                elif bus not in fans:
+                    fans[bus] = new  # ตั้งไม่ได้ (การ์ดไม่รองรับ) → ไม่ลองซ้ำทุกรอบให้ log รก
+
+    def _watchdog(self, was_running: bool):
+        rig = self.rig()
+        s = self.settings
+        if rig.get("WD_ENABLED") != "1":
+            return
+        fs = self.active_fs()
+        # miner ปิดตัวเอง
+        crashed = was_running and self.miner.proc is not None and not self.miner.running
+        if crashed and fs and s.get("wd_restart_on_crash") and not self.critical_stop:
+            self.event("warn", "Watchdog: miner ปิดตัวเอง — กำลังเริ่มใหม่")
+            try:
+                ids, any_gpu = self.mining_targets()
+                if any_gpu:
+                    self.miner.restarts += 1
+                    self.miner.start(self.resolve_fs(fs), self.worker(), ids)
+                else:
+                    self.role_stopped = True
+            except Exception as e:  # noqa: BLE001
+                self.event("danger", f"Watchdog เริ่ม miner ไม่ได้: {e}")
+            return
+        minhash = float(s.get("wd_minhash") or 0) * UNITS.get(s.get("wd_minhash_unit", "MH"), 1)
+        if not minhash or not self.miner.running or not self.miner.started_at:
+            self.low_since = None
+            return
+        if time.time() - self.miner.started_at < 120:  # ให้เวลาวอร์มอัพ
+            return
+        if self.stats["total"] >= minhash:
+            self.low_since = None
+            return
+        if self.low_since is None:
+            self.low_since = time.time()
+            self.event("warn", f"Watchdog: hashrate ต่ำกว่าเกณฑ์ ({self.stats['total']:.2f} H/s)")
+        low_min = (time.time() - self.low_since) / 60
+        try:
+            wd_reboot = float(rig.get("WD_REBOOT") or 0)
+            wd_miner = float(rig.get("WD_MINER") or 0)
+        except ValueError:
+            wd_reboot, wd_miner = 0, 0
+        if wd_reboot and low_min >= wd_reboot and s.get("wd_reboot_enabled"):
+            self.event("danger", f"Watchdog: hashrate ต่ำนาน {low_min:.0f} นาที — รีบูตเครื่องใน 60 วินาที")
+            self.stop_mining("watchdog reboot")
+            if WINDOWS:
+                subprocess.run(["shutdown", "/r", "/t", "60", "/c", "HiveOS-Win watchdog reboot"], capture_output=True)
+            else:
+                subprocess.run(["shutdown", "-r", "+1", "Rig watchdog reboot"], capture_output=True)
+            self.low_since = None
+        elif wd_miner and low_min >= wd_miner and (time.time() - self.miner.started_at) / 60 >= wd_miner:
+            self.restart_mining(f"watchdog: hashrate ต่ำนาน {low_min:.0f} นาที")
+            # นับเวลาต่อสำหรับ reboot (ไม่รีเซ็ต low_since)
+
+    # ---------- snapshot ----------
+    def snapshot(self) -> dict:
+        rig = self.rig()
+        st = self.stats
+        gpus = []
+        for g in self.gpus:
+            hr = 0.0
+            for gid, info in st["per_gpu"].items():
+                if info.get("bus") is not None and info["bus"] == g.get("bus"):
+                    hr = info["hashrate"]
+                    break
+            else:
+                if g["index"] in st["per_gpu"]:
+                    hr = st["per_gpu"][g["index"]]["hashrate"]
+                elif len(self.gpus) == 1 and st["per_gpu"]:
+                    hr = next(iter(st["per_gpu"].values()))["hashrate"]
+            gpus.append({**g, "hashrate": hr, "role": self.role_of(g)})
+        fs = self.active_fs()
+        return {
+            "rig": {
+                "worker": self.worker(), "rig_id": rig.get("RIG_ID", ""), "farm_id": rig.get("FARM_ID", ""),
+                "timezone": rig.get("TIMEZONE", ""), "hostname": socket.gethostname(),
+                "repo_ver": (HIVE / "RepoVer").read_text().strip() if (HIVE / "RepoVer").exists() else "",
+                "admin": gpumod.is_admin(), "oc_ready": self.oc_ready, "uptime": time.time() - self.boot,
+                "platform": plat.PLATFORM, "ips": local_ips(),
+            },
+            "miner": {
+                "running": self.miner.running, "started_at": self.miner.started_at,
+                "restarts": self.miner.restarts, "installed": str(self.miner.find_srbminer() or ""),
+                "download": self.miner.download_state, "critical_stop": self.critical_stop,
+                "wanted": self.mine_wanted, "role_stopped": self.role_stopped, "gpu_ids": self.miner.gpu_ids,
+            },
+            "ai": {"busy": self.ai_reason, "resume_in": max(0, int(RESUME_DELAY - (time.time() - self.ai_last_busy)))
+                   if self.ai_last_busy else 0, "roles": ROLES},
+            "stats": st,
+            "gpus": gpus,
+            "power": sum((g.get("power_draw") or 0) for g in self.gpus),
+            "fs": fs,
+            "watchdog": {"enabled": rig.get("WD_ENABLED") == "1", "low_since": self.low_since},
+            "events": list(self.events)[:30],
+        }
+
+
+STATE: State
+
+
+def local_ips() -> list[str]:
+    """IP ของเครื่องใน LAN (ไว้บอกผู้ใช้ว่าเปิดจากมือถือ/เครื่องอื่นที่ไหน)"""
+    ips = []
+    try:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.connect(("10.255.255.255", 1))  # ไม่ได้ส่งจริง แค่ให้ OS เลือก interface
+        ips.append(u.getsockname()[0])
+        u.close()
+    except OSError:
+        pass
+    return [ip for ip in dict.fromkeys(ips) if not ip.startswith("127.")]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "HiveOS-Win/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # ---------- helpers ----------
+    def _send(self, code: int, body: bytes, ctype="application/json; charset=utf-8", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data, code=200):
+        self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def _is_local(self) -> bool:
+        """เปิดจากเครื่องนี้ตรง ๆ (ไม่ผ่าน tailscale serve / proxy)"""
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        proxied = any(self.headers.get(h) for h in ("X-Forwarded-For", "Forwarded", "Tailscale-User-Login"))
+        return self.client_address[0] in ("127.0.0.1", "::1") and host in ("127.0.0.1", "localhost") and not proxied
+
+    def _auth_ok(self) -> bool:
+        if self._is_local():
+            return True
+        pw = STATE.settings.get("web_password") or ""
+        if not pw:
+            return False
+        h = self.headers.get("Authorization", "")
+        if h.startswith("Basic "):
+            try:
+                _, given = base64.b64decode(h[6:]).decode().split(":", 1)
+                return hmac.compare_digest(given, pw)
+            except Exception:
+                return False
+        return False
+
+    def _deny(self):
+        if STATE.settings.get("web_password"):
+            self._send(401, b'{"error":"login required"}', extra={"WWW-Authenticate": 'Basic realm="HiveOS-Win"'})
+        else:
+            self._send(403, "ยังไม่ได้ตั้งรหัสผ่านเว็บ — เข้าได้จากเครื่อง PC เท่านั้น (ตั้งในแท็บ ตั้งค่า)".encode(), "text/plain; charset=utf-8")
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 1_000_000:
+            raise ValueError("body ใหญ่เกินไป")
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    # ---------- GET ----------
+    def do_GET(self):
+        if not self._auth_ok():
+            return self._deny()
+        path = urlparse(self.path).path
+        s = STATE
+        if path == "/api/state":
+            return self._json(s.snapshot())
+        if path == "/api/history":
+            return self._json(list(s.history))
+        if path == "/api/log":
+            return self._json(s.miner.tail(300))
+        if path == "/api/flightsheets":
+            items = []
+            for f in s.flightsheets:
+                try:
+                    items.append({**f, "wallet_resolved": s.resolve_fs(f)["wallet"]})
+                except RuntimeError:
+                    items.append({**f, "wallet_resolved": ""})
+            return self._json({"items": items, "active": s.settings.get("active_fs"), "wallets": s.wallets})
+        if path == "/api/oc/suggest":
+            from urllib.parse import parse_qs
+            coin = (parse_qs(urlparse(self.path).query).get("coin") or [""])[0].strip().upper()
+            try:
+                return self._json(s.oc_suggest(coin))
+            except Exception as e:  # noqa: BLE001
+                return self._json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/oc/autotest":
+            return self._json(s.autotest)
+        if path == "/api/oc/profiles":
+            return self._json({"items": s.oc_profiles, "for_active": s.oc_profile_for(s.active_fs())["id"],
+                               "applied": s.settings.get("oc_applied"),
+                               "coins": sorted({(f.get("coin") or "").upper() for f in s.flightsheets} - {""})})
+        if path == "/api/wallets":
+            return self._json({"items": [{**w, "used_by": [f["name"] for f in s.fs_using_wallet(w["id"])]}
+                                         for w in s.wallets]})
+        if path == "/api/config":
+            return self._json({
+                "rig": hiveconf.public(s.rig()), "oc": s.oc(), "autofan": s.autofan(),
+                "settings": {k: ("***" if k == "web_password" and v else v) for k, v in s.settings.items()},
+                "miner_cmd": s.miner.cmdline,
+            })
+        if path == "/api/raw":
+            return self._json(s.stats)
+        # static
+        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        f = (WEB / rel).resolve()
+        if not str(f).startswith(str(WEB.resolve())) or not f.is_file():
+            return self._send(404, b"not found", "text/plain")
+        ctype = mimetypes.guess_type(str(f))[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype.endswith("javascript"):
+            ctype += "; charset=utf-8"
+        return self._send(200, f.read_bytes(), ctype)
+
+    # ---------- POST ----------
+    def do_POST(self):
+        if not self._auth_ok():
+            return self._deny()
+        if self.headers.get("X-Hive") != "1":  # กัน CSRF จากเว็บอื่น
+            return self._json({"error": "bad request"}, 400)
+        path = urlparse(self.path).path
+        s = STATE
+        try:
+            body = self._body()
+            with s.lock:
+                if path == "/api/miner/start":
+                    s.start_mining()
+                elif path == "/api/miner/stop":
+                    s.stop_mining()
+                elif path == "/api/miner/restart":
+                    s.restart_mining()
+                elif path == "/api/gpu/role":
+                    s.set_role(str(body.get("bus") or ""), str(body.get("role") or ""))
+                elif path == "/api/miner/install":
+                    fs = s.active_fs() or {}
+                    ver = version_from_url(fs.get("install_url", "")) or body.get("version") or "3.8.2"
+                    s.miner.download_srbminer(ver)
+                elif path == "/api/fs/save":
+                    fs = {k: str(body.get(k, "")).strip() for k in
+                          ("name", "coin", "miner", "algo", "pool", "wallet", "password", "extra", "exe_path",
+                           "install_url", "wallet_id")}
+                    fs["id"] = body.get("id") or uuid.uuid4().hex[:8]
+                    if not fs["name"]:
+                        raise ValueError("กรุณาตั้งชื่อ flight sheet")
+                    if fs["wallet_id"]:
+                        if not s.wallet_by_id(fs["wallet_id"]):
+                            raise ValueError("ไม่พบ wallet ที่เลือก")
+                        if WAL not in fs["wallet"]:
+                            fs["wallet"] = WAL + ".%WORKER_NAME%"
+                    elif WAL in fs["wallet"]:
+                        raise ValueError("Wallet template มี %WAL% แต่ยังไม่ได้เลือก wallet")
+                    if fs["miner"] == "srbminer":
+                        if not (fs["algo"] and fs["pool"] and fs["wallet"]):
+                            migrate_flight_sheet(fs)  # กรอกมาแค่ใน Extra config → ดึงขึ้นช่อง
+                        fs["extra"] = clean_extra(fs["extra"])  # ช่อง Algorithm/Pool/Wallet ชนะเสมอ
+                    idx = next((i for i, f in enumerate(s.flightsheets) if f["id"] == fs["id"]), None)
+                    if idx is None:
+                        s.flightsheets.append(fs)
+                    else:
+                        s.flightsheets[idx] = {**s.flightsheets[idx], **fs}
+                    s.save_fs()
+                    if fs["id"] == s.settings.get("active_fs"):
+                        s.write_hive_wallet(s.active_fs())
+                elif path == "/api/wallet/save":
+                    w = {k: str(body.get(k, "")).strip() for k in ("coin", "name", "address")}
+                    w["coin"] = w["coin"].upper()
+                    w["id"] = body.get("id") or uuid.uuid4().hex[:8]
+                    if not (w["coin"] and w["address"]):
+                        raise ValueError("กรุณากรอกเหรียญและ address")
+                    if any(c.isspace() for c in w["address"]):
+                        raise ValueError("address ห้ามมีช่องว่าง")
+                    w["name"] = w["name"] or w["coin"]
+                    idx = next((i for i, x in enumerate(s.wallets) if x["id"] == w["id"]), None)
+                    if idx is None:
+                        s.wallets.append(w)
+                    else:
+                        s.wallets[idx] = {**s.wallets[idx], **w}
+                    s.save_wallets()
+                    s.event("info", f"บันทึก wallet \"{w['name']}\" ({w['coin']})")
+                    act = s.active_fs()
+                    if act and act.get("wallet_id") == w["id"]:
+                        s.write_hive_wallet(act)
+                        if s.miner.running:
+                            s.restart_mining(f"เปลี่ยน wallet \"{w['name']}\"")
+                elif path == "/api/wallet/delete":
+                    used = s.fs_using_wallet(body.get("id"))
+                    if used:
+                        raise ValueError("ลบไม่ได้ — flight sheet ใช้ wallet นี้อยู่: " + ", ".join(f["name"] for f in used))
+                    s.wallets = [w for w in s.wallets if w["id"] != body.get("id")]
+                    s.save_wallets()
+                elif path == "/api/fs/delete":
+                    s.flightsheets = [f for f in s.flightsheets if f["id"] != body.get("id")]
+                    s.save_fs()
+                elif path == "/api/fs/apply":
+                    fid = body.get("id")
+                    if not any(f["id"] == fid for f in s.flightsheets):
+                        raise ValueError("ไม่พบ flight sheet")
+                    s.settings["active_fs"] = fid
+                    s.save_settings()
+                    s.write_hive_wallet(s.active_fs())
+                    s.event("info", f"ใช้ flight sheet \"{s.active_fs()['name']}\"")
+                    if s.miner.running:
+                        s.restart_mining("เปลี่ยน flight sheet")
+                elif path == "/api/oc/save":
+                    keys = ("PLIMIT", "LCLOCK", "LMEM", "CLOCK", "MEM", "FAN")
+                    hiveconf.write_conf(HIVE / "nvidia-oc.conf", {k: str(body.get(k, "")).strip() for k in keys})
+                    s.event("oc", "บันทึก nvidia-oc.conf แล้ว")
+                    if body.get("apply"):
+                        for line in apply_oc(s):
+                            s.event("oc", line)
+                elif path == "/api/oc/profile/save":
+                    p = {k: " ".join(str(body.get(k, "")).split()) for k in OC_KEYS}
+                    for k, v in p.items():
+                        if v and not all(part.lstrip("-").isdigit() for part in v.split()):
+                            raise ValueError(f"{k} ต้องเป็นตัวเลข (หลายการ์ดคั่นด้วยช่องว่าง)")
+                    p["id"] = body.get("id") or uuid.uuid4().hex[:8]
+                    p["coin"] = "" if p["id"] == "default" else str(body.get("coin", "")).strip().upper()
+                    if p["id"] != "default" and not p["coin"]:
+                        raise ValueError("กรุณาระบุเหรียญของโปรไฟล์ OC")
+                    if any(x["coin"] == p["coin"] and x["id"] != p["id"] for x in s.oc_profiles if p["coin"]):
+                        raise ValueError(f"มีโปรไฟล์ OC ของเหรียญ {p['coin']} อยู่แล้ว")
+                    p["name"] = str(body.get("name", "")).strip() or p["coin"] or "ค่าเริ่มต้น"
+                    idx = next((i for i, x in enumerate(s.oc_profiles) if x["id"] == p["id"]), None)
+                    if idx is None:
+                        s.oc_profiles.append(p)
+                    else:
+                        s.oc_profiles[idx] = {**s.oc_profiles[idx], **p}
+                    s.save_oc_profiles()
+                    s.event("oc", f"บันทึกโปรไฟล์ OC \"{p['name']}\"")
+                    if body.get("apply"):
+                        s.apply_oc_profile(p)
+                    elif s.settings.get("oc_applied") == p["id"]:
+                        s.settings["oc_applied"] = None  # ค่าในโปรไฟล์เปลี่ยน → ยังไม่ได้ใช้จริง
+                        s.save_settings()
+                elif path == "/api/oc/autotest":
+                    s.autotest_start(str(body.get("id") or ""), body)
+                elif path == "/api/oc/profile/delete":
+                    if body.get("id") == "default":
+                        raise ValueError("ลบโปรไฟล์ค่าเริ่มต้นไม่ได้")
+                    s.oc_profiles = [x for x in s.oc_profiles if x["id"] != body.get("id")]
+                    s.save_oc_profiles()
+                elif path == "/api/oc/reset":
+                    for line in (gpumod.reset_oc(s.gpus) if gpumod.is_admin() else oc_task.run_via_task("reset")):
+                        s.event("oc", line)
+                elif path == "/api/watchdog/save":
+                    rig_keys = {k: str(body[k]) for k in ("WD_ENABLED", "WD_MINER", "WD_REBOOT") if k in body}
+                    if rig_keys:
+                        hiveconf.write_conf(HIVE / "rig.conf", rig_keys)
+                    af = {k: str(body[k]) for k in ("CRITICAL_TEMP", "ENABLED", "TARGET_TEMP", "MIN_FAN", "MAX_FAN")
+                          if k in body}
+                    if af:
+                        hiveconf.write_conf(HIVE / "autofan.conf", af)
+                    for k in ("wd_minhash", "wd_minhash_unit", "wd_reboot_enabled", "wd_restart_on_crash"):
+                        if k in body:
+                            s.settings[k] = body[k]
+                    s.save_settings()
+                    s.event("info", "บันทึกการตั้งค่า watchdog แล้ว")
+                elif path == "/api/settings/save":
+                    for k in ("worker",):
+                        if body.get(k):
+                            hiveconf.write_conf(HIVE / "rig.conf", {"WORKER_NAME": body[k]})
+                    for k in ("autostart_miner", "apply_oc_on_start"):
+                        if k in body:
+                            s.settings[k] = bool(body[k])
+                    if "lan" in body and not USB:  # แฟลชไดร์ฟ: ต้องเปิด LAN เสมอ (ไม่มีจอ/เบราว์เซอร์บนเครื่องขุด)
+                        s.settings["host"] = "0.0.0.0" if body["lan"] else "127.0.0.1"
+                    if body.get("web_password") not in (None, "***"):
+                        s.settings["web_password"] = body["web_password"]
+                    if not self._is_local() and body.get("web_password") == "":
+                        raise ValueError("ลบรหัสผ่านได้จากเครื่อง PC เท่านั้น")
+                    if USB and body.get("web_password") == "":
+                        raise ValueError("แฟลชไดร์ฟต้องมีรหัสผ่านเว็บเสมอ")
+                    if USB and body.get("web_password") not in (None, "", "***"):
+                        from . import usb_setup  # เขียนกลับลง dashboard.conf บนแฟลช ให้ตรงกันตอนบูตครั้งหน้า
+                        usb_setup.save_password(body["web_password"])
+                    if s.settings["host"] != "127.0.0.1" and not s.settings.get("web_password"):
+                        raise ValueError("เปิดให้เข้าจาก LAN ต้องตั้งรหัสผ่านเว็บก่อน")
+                    s.save_settings()
+                    s.event("info", "บันทึกการตั้งค่าแล้ว (รหัสผ่านมีผลทันที · การเปิด/ปิด LAN มีผลหลังเปิดโปรแกรมใหม่)")
+                else:
+                    return self._json({"error": "not found"}, 404)
+            return self._json({"ok": True})
+        except Exception as e:  # noqa: BLE001
+            return self._json({"ok": False, "error": str(e)}, 400)
+
+
+def main():
+    global STATE
+    STATE = State()
+    host, port = STATE.settings["host"], int(STATE.settings["port"])
+    if host != "127.0.0.1" and not STATE.settings.get("web_password"):
+        host = "127.0.0.1"
+    # พอร์ตว่างแล้วเท่านั้นจึงปิด miner ค้าง (กันกรณีเปิดโปรแกรมซ้อน แล้วไปปิด miner ของตัวที่เปิดอยู่)
+    # 04/12/2026: พอร์ตไม่ว่าง = มีตัวเปิดอยู่แล้ว → ออกทันที ก่อนเริ่มลูป/autostart (เดิมเริ่มลูปก่อนแล้วค่อยออก)
+    ThreadingHTTPServer.allow_reuse_address = False
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind((host, port))
+        probe.close()
+    except OSError:
+        print(f"พอร์ต {port} ถูกใช้อยู่ — Rig Dashboard น่าจะเปิดอยู่แล้ว (ไม่เปิดซ้อน)", flush=True)
+        sys.exit(1)
+    n = STATE.miner.kill_orphans()
+    if n:
+        STATE.event("warn", f"ปิด miner ที่ค้างจากรอบก่อน {n} ตัว")
+    if WINDOWS and gpumod.is_admin():  # นาฬิกาเพี้ยน (บริการ Windows Time ถูกปิด) = HTTPS ทุกเว็บพัง เช่น pool/vidIQ "cert not yet valid"
+        def fix_clock():
+            for cmd in (["sc", "config", "w32time", "start=", "auto"], ["net", "start", "w32time"],
+                        ["w32tm", "/config", "/manualpeerlist:time.windows.com,0x9 pool.ntp.org,0x9",
+                         "/syncfromflags:manual", "/update"], ["w32tm", "/resync", "/force"]):
+                subprocess.run(cmd, capture_output=True, creationflags=0x08000000)
+            STATE.event("info", "ซิงก์นาฬิกาเครื่องกับเซิร์ฟเวอร์เวลาแล้ว (Windows Time)")
+        threading.Thread(target=fix_clock, daemon=True).start()
+    threading.Thread(target=STATE.loop, daemon=True).start()
+    if STATE.settings.get("autostart_miner") and STATE.active_fs():
+        def delayed():
+            time.sleep(8)
+            try:
+                STATE.start_mining("เปิดโปรแกรม (autostart)")
+            except Exception as e:  # noqa: BLE001
+                STATE.event("danger", f"autostart ไม่สำเร็จ: {e}")
+        threading.Thread(target=delayed, daemon=True).start()
+    # บน Windows SO_REUSEADDR ทำให้เปิดซ้อนพอร์ตเดียวกันได้ — ปิดไว้เพื่อกันรัน 2 ตัว (miner จะชนกัน)
+    ThreadingHTTPServer.allow_reuse_address = False
+    try:
+        httpd = ThreadingHTTPServer((host, port), Handler)
+    except OSError:
+        print(f"พอร์ต {port} ถูกใช้อยู่ — Rig Dashboard น่าจะเปิดอยู่แล้ว", flush=True)
+        sys.exit(1)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Rig dashboard ({plat.PLATFORM}): http://{host}:{port}/  (admin={gpumod.is_admin()})", flush=True)
+    if WINDOWS and "--no-browser" not in sys.argv:
+        threading.Timer(1.0, lambda: os.startfile(url)).start()
+    if not WINDOWS:  # systemctl stop/reboot ส่ง SIGTERM → หยุด miner เรียบร้อยก่อนปิด
+        import signal
+
+        def _term(*_):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, _term)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        STATE.stop_mining("ปิดโปรแกรม")
+
+
+if __name__ == "__main__":
+    main()

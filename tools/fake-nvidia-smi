@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""nvidia-smi ปลอม (การ์ด 2 ใบ) — ทดสอบหน้าเว็บบน CI ที่ไม่มี GPU"""
+import random
+import sys
+
+args = sys.argv[1:]
+q = next((a for a in args if a.startswith("--query-gpu=")), None)
+if q:
+    rows = [
+        ["0", "NVIDIA GeForce RTX 3090", "00000000:05:00.0", "61", "72", "262.4", "265.00", "350.00", "100.00", "400.00", "1650", "5001", "100", "2100", "24576", "580.95.05"],
+        ["1", "NVIDIA GeForce RTX 3060", "00000000:07:00.0", "58", "65", "118.9", "120.00", "170.00", "100.00", "212.00", "1650", "7001", "100", "1500", "12288", "580.95.05"],
+    ]
+    for r in rows:
+        r[3] = str(int(r[3]) + random.randint(-1, 1))
+        print(", ".join(r))
+sys.exit(0)

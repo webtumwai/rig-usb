@@ -1,0 +1,21 @@
+[Unit]
+Description=Rig Dashboard (miner control, web UI on port 8080)
+After=network.target rig-setup.service nvidia-persistenced.service
+Wants=network.target nvidia-persistenced.service
+Requires=rig-setup.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/rig
+EnvironmentFile=/opt/rig/rig.env
+ExecStartPre=/bin/mkdir -p /run/rig/logs
+ExecStart=/usr/bin/python3 -m app.server --no-browser
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=20
+LimitNOFILE=65536
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

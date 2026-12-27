@@ -1,0 +1,12 @@
+# Any wired LAN port gets an address from the router (DHCP)
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes
+LinkLocalAddressing=ipv6
+IPv6AcceptRA=yes
+
+[DHCPv4]
+UseDomains=yes
+SendHostname=yes

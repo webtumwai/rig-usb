@@ -1,0 +1,16 @@
+[Unit]
+Description=Rig USB setup (read RIGCONF: password, hostname, timezone, flight sheets)
+After=local-fs.target rig-firstboot.service
+Before=rig-dashboard.service rig-console.service
+RequiresMountsFor=/var/lib
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/rig
+EnvironmentFile=/opt/rig/rig.env
+ExecStart=/usr/bin/python3 -m app.usb_setup
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

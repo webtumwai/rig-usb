@@ -1,0 +1,8 @@
+*.sh text eol=lf
+image/overlay/** text eol=lf
+tools/fake-* text eol=lf
+tools/app_smoke.sh text eol=lf
+tools/boot_test.sh text eol=lf
+*.py text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
