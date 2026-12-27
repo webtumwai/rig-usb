@@ -91,7 +91,8 @@ def screen():
         state = f"{Y}{B}STOPPED{RST}"
     algo = st.get("algo") or fs.get("algo") or ""
     pool = st.get("pool") or fs.get("pool") or ""
-    add(f"  Status   : {state}   {ASCII.sub('', algo)} @ {ASCII.sub('', pool)}"[: cols + 40])
+    where = f"   {ASCII.sub('', algo)} @ {ASCII.sub('', pool)}" if algo and pool else ""
+    add(f"  Status   : {state}{where}")
     add(f"  Total    : {B}{fmt_hash(st.get('total'))}{RST}   shares A {st.get('accepted', 0)} / R {st.get('rejected', 0)}"
         f"   power {s.get('power', 0):.0f} W   restarts {mi.get('restarts', 0)}")
     add("")
