@@ -72,7 +72,7 @@ function render() {
   }
   const ips = (s.rig.ips || []).map(ip => `${ip}:${location.port || 80}`);
   $('#rigName').textContent = s.rig.worker;
-  $('#rigIds').textContent = [s.rig.farm_id && `Farm ${s.rig.farm_id}`, s.rig.rig_id && `Rig ${s.rig.rig_id}`, s.rig.hostname, !win && ips.length && `เปิดจากเครื่องอื่น: ${ips.join(', ')}`, s.rig.oc_ready ? 'OC พร้อม' : 'OC ไม่พร้อม'].filter(Boolean).join(' · ');
+  $('#rigIds').textContent = [s.rig.farm_id && `Farm ${s.rig.farm_id}`, s.rig.rig_id && `Rig ${s.rig.rig_id}`, s.rig.hostname !== s.rig.worker && s.rig.hostname, !win && ips.length && `เปิดจากเครื่องอื่น: ${ips.join(', ')}`, s.rig.oc_ready ? 'OC พร้อม' : 'OC ไม่พร้อม'].filter(Boolean).join(' · ');
   const on = s.miner.running;
   const waiting = !on && s.miner.wanted && s.miner.role_stopped;  // พักขุดเพราะ AI ใช้การ์ด
   const badge = $('#minerBadge');
