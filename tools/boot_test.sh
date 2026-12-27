@@ -14,7 +14,7 @@ LOOP=$(losetup --show -fP "$IMG")
 mkdir -p /mnt/rigconf-test
 mount "${LOOP}p3" /mnt/rigconf-test
 sed -i 's/^WEB_PASSWORD=.*/WEB_PASSWORD="citest"/' /mnt/rigconf-test/dashboard.conf
-sed -i 's/^WORKER_NAME=.*/WORKER_NAME="ci-rig"/' /mnt/rigconf-test/hive-config/rig.conf
+sed -i 's/^WORKER_NAME=.*/WORKER_NAME="ci-rig"/' /mnt/rigconf-test/hive-config/rig.conf || true
 ls -la /mnt/rigconf-test /mnt/rigconf-test/hive-config
 umount /mnt/rigconf-test
 losetup -d "$LOOP"
@@ -36,8 +36,12 @@ qemu-system-x86_64 $ACCEL -m 2048 -smp 2 $FW \
 
 echo "QEMU $MODE ($ACCEL) เริ่มแล้ว · รอหน้าเว็บที่พอร์ต $PORT"
 ok=0
-for i in $(seq 1 180); do
+for i in $(seq 1 120); do
   if curl -fsS -m 5 -u x:citest "http://127.0.0.1:$PORT/api/state" -o "$DIR/state.json" 2>/dev/null; then ok=1; break; fi
+  # ค้างที่ GRUB / kernel พัง → เลิกรอทันที (ไม่ต้องรอ 30 นาที)
+  if grep -aqE "grub>|grub rescue>|Kernel panic|ALERT! .* does not exist|Gave up waiting for root" "$DIR/serial.log" 2>/dev/null; then
+    echo "บูตล้มเหลวกลางทาง"; break
+  fi
   sleep 5
 done
 echo "รอ console วาดจอ"; sleep 20

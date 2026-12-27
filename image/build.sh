@@ -183,7 +183,12 @@ in_chroot grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-dire
 STUB="search.fs_uuid $ROOT_UUID root
 set prefix=(\$root)/boot/grub
 configfile \$prefix/grub.cfg"
-for d in BOOT ubuntu; do mkdir -p "$R/boot/efi/EFI/$d"; printf '%s\n' "$STUB" > "$R/boot/efi/EFI/$d/grub.cfg"; done
+for d in EFI/BOOT EFI/ubuntu boot/grub; do mkdir -p "$R/boot/efi/$d"; printf '%s\n' "$STUB" > "$R/boot/efi/$d/grub.cfg"; done
+# GRUB signed ของ Ubuntu (ใช้กับ Secure Boot) หา /.disk/info ก่อน แล้วใช้ ($root)/boot/grub/grub.cfg ของไดรฟ์นั้น
+mkdir -p "$R/boot/efi/.disk" "$R/.disk"
+echo "Rig USB" > "$R/boot/efi/.disk/info"; echo "Rig USB" > "$R/.disk/info"
+echo "--- embedded config ของ grubx64.efi ---"
+grep -a -o -E '(search|set prefix|source|configfile|if \[)[^;]{0,120}' "$R/boot/efi/EFI/BOOT/grubx64.efi" | head -n 25 || true
 ls -la "$R/boot/efi/EFI/BOOT"
 
 say "เก็บกวาด"
