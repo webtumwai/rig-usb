@@ -19,8 +19,18 @@ export RIG_FARM_OFFLINE=15 RIG_USB=1 RIG_CONF_DIR=$T/conf RIG_HIVE_DIR=$T/conf/h
        RIG_MINERS_DIR=$T/miners RIG_RUN_INFO=$T/info.json RIG_NO_SYSTEM=1 PATH=$T/bin:$PATH
 cd "$REPO"
 python3 -m app.usb_setup
-sed -i 's/^WEB_PASSWORD=.*/WEB_PASSWORD="citest"/' "$T/conf/dashboard.conf"
-python3 -m app.usb_setup                       # รอบสอง: ไม่นำเข้าซ้ำ + ใช้รหัสจาก dashboard.conf
+python3 - "$T" <<'P'
+import re, sys
+from pathlib import Path
+from app import hiveconf
+t = sys.argv[1]
+w = hiveconf.read_conf(Path(f"{t}/conf/hive-config/rig.conf"))["WORKER_NAME"]
+d = hiveconf.read_conf(Path(f"{t}/conf/dashboard.conf"))["RIG_NAME"]
+assert re.fullmatch(r"rig-[0-9a-f]{4}", w) and d == w, (w, d)
+print("auto name:", w, "(rig.conf = dashboard.conf)")
+P
+sed -i 's/^WEB_PASSWORD=.*/WEB_PASSWORD="citest"/; s/^RIG_NAME=.*/RIG_NAME="smoke rig!"/' "$T/conf/dashboard.conf"
+python3 -m app.usb_setup                       # รอบสอง: ไม่นำเข้าซ้ำ + รหัส/ชื่อจาก dashboard.conf
 python3 - "$T" <<'P'
 import json, sys
 t = sys.argv[1]
@@ -31,8 +41,8 @@ import re
 from app import hiveconf
 from pathlib import Path
 w = hiveconf.read_conf(Path(f"{t}/conf/hive-config/rig.conf"))["WORKER_NAME"]
-assert re.fullmatch(r"rig-[0-9a-f]{4}", w), w
-print("auto worker name:", w)
+assert w == "smoke-rig", w   # เว้นวรรค → "-" · ตัด ! ทิ้ง
+print("name from dashboard.conf:", w)
 assert json.load(open(f"{t}/data/flightsheets.json"))[0]["id"] == "demo"
 print("usb_setup OK", {k: s[k] for k in ("host", "port", "active_fs", "autostart_miner")})
 P

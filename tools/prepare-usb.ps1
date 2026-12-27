@@ -21,7 +21,8 @@ function Write-Utf8($path, $text) { [IO.File]::WriteAllText($path, $text.Replace
 
 $rig = Read-Conf (Join-Path $hive "rig.conf")
 $old = Read-Conf (Join-Path $dst "hive-config\rig.conf")
-$def = if ($old.WORKER_NAME -and $old.WORKER_NAME -ne "rig01") { $old.WORKER_NAME } else { "" }
+$dash = Read-Conf (Join-Path $dst "dashboard.conf")
+$def = if ($dash.RIG_NAME) { $dash.RIG_NAME } elseif ($old.WORKER_NAME -and $old.WORKER_NAME -ne "rig01") { $old.WORKER_NAME } else { "" }
 Write-Host "ชื่อ worker บนเครื่อง Windows นี้คือ '$($rig.WORKER_NAME)' — แต่ละเครื่องขุดต้องใช้ชื่อไม่ซ้ำกัน (pool / แท็บฟาร์มจะแยกให้)"
 $hint = if ($def) { $def } else { "ตั้งอัตโนมัติจากเลขการ์ดแลน เช่น rig-3fa2" }
 $w = Read-Host "ชื่อ worker ของเครื่องขุดนี้ เช่น rig02 [Enter = $hint]"
@@ -45,6 +46,11 @@ foreach ($f in "flightsheets.json", "wallets.json", "oc_profiles.json", "setting
 }
 
 $conf = Join-Path $dst "dashboard.conf"
+# ชื่อเครื่องอยู่บรรทัด RIG_NAME ของ dashboard.conf ด้วย (ระบบใช้ค่านี้ก่อน)
+$t = Get-Content $conf -Raw -Encoding UTF8
+if ($t -match '(?m)^RIG_NAME=') { $t = [regex]::Replace($t, '(?m)^RIG_NAME=.*$', "RIG_NAME=`"$w`"") } else { $t = "RIG_NAME=`"$w`"`n" + $t }
+Write-Utf8 $conf $t
+Write-Host "  ✓ ชื่อเครื่อง: $(if ($w) { $w } else { '(ตั้งอัตโนมัติตอนบูต)' })"
 $pw = Read-Host "รหัสผ่านหน้าเว็บของเครื่องขุด [Enter = ใช้ค่าเดิม/ให้เครื่องสุ่ม]"
 if ($pw) {
   $t = Get-Content $conf -Raw -Encoding UTF8

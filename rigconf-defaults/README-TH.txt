@@ -3,7 +3,7 @@ Rig USB — แฟลชไดร์ฟขุดเหรียญ (Ubuntu 24.04
 
 ไดรฟ์ RIGCONF นี้คือที่เก็บค่าตั้งของเครื่องขุด แก้จาก Windows ได้เลย แล้วเอาแฟลชไปเสียบเครื่องขุด
 
-  dashboard.conf          รหัสผ่านหน้าเว็บ / เริ่มขุดเอง / SSH
+  dashboard.conf          ชื่อเครื่อง (RIG_NAME) / รหัสผ่านหน้าเว็บ / เริ่มขุดเอง / SSH
   hive-config\rig.conf    ชื่อ worker, เขตเวลา, watchdog
   hive-config\wallet.conf flight sheet แบบ HiveOS
   hive-config\nvidia-oc.conf  ค่า OC (Core/Mem offset, Lock, Fan, Power limit)
@@ -18,7 +18,8 @@ Rig USB — แฟลชไดร์ฟขุดเหรียญ (Ubuntu 24.04
 
 มีหลายเครื่อง
 - เขียนแฟลชทุกอันจากไฟล์ rig-usb.img.xz ต้นฉบับ (ห้ามโคลนจากแฟลชที่บูตแล้ว)
-- ตั้ง WORKER_NAME ใน hive-configig.conf ไม่ซ้ำกัน เช่น rig01 rig02 · เว้นว่าง = เครื่องตั้งให้เองจากเลขการ์ดแลน (rig-3fa2)
+- ตั้งชื่อที่บรรทัด RIG_NAME="" ในไฟล์ dashboard.conf ไม่ซ้ำกัน เช่น RIG_NAME="rig02"
+  (คลิกขวา > Open with > Notepad) · เว้นว่าง = เครื่องตั้งให้เองจากเลขการ์ดแลน (rig-3fa2)
 - เปิดหน้าเว็บเครื่องไหนก็ได้ → แท็บ "ฟาร์ม" เห็นทุกเครื่องในวง LAN: สถานะ แรงขุด อุณหภูมิ (กดชื่อเพื่อเปิดเครื่องนั้น)
 
 ข้อควรรู้

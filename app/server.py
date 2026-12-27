@@ -1159,7 +1159,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == "/api/settings/save":
                     for k in ("worker",):
                         if body.get(k):
-                            hiveconf.write_conf(HIVE / "rig.conf", {"WORKER_NAME": body[k]})
+                            if USB:  # แฟลช: ชื่ออยู่บรรทัดแรกของ dashboard.conf ด้วย → เขียนให้ตรงกัน
+                                from . import usb_setup
+                                usb_setup.save_name(body[k])
+                            else:
+                                hiveconf.write_conf(HIVE / "rig.conf", {"WORKER_NAME": body[k]})
                     for k in ("autostart_miner", "apply_oc_on_start"):
                         if k in body:
                             s.settings[k] = bool(body[k])

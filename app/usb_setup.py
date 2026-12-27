@@ -150,19 +150,47 @@ def lan_mac() -> str:
     return ""
 
 
+def clean_name(name: str) -> str:
+    """ชื่อเครื่องใช้ได้แค่ A-Z a-z 0-9 _ - (pool / เราเตอร์ / ชื่อเครื่อง Linux รับได้หมด) ยาวไม่เกิน 40"""
+    import re
+    return re.sub(r"[^A-Za-z0-9_-]+", "", (name or "").strip().replace(" ", "-"))[:40]
+
+
+def save_name(name: str) -> None:
+    """แก้ชื่อในหน้าเว็บ → เขียนลงทั้ง rig.conf และ dashboard.conf ให้ตรงกัน"""
+    name = clean_name(name)
+    if not name:
+        raise ValueError("ชื่อเครื่องใช้ได้แค่ภาษาอังกฤษ ตัวเลข - และ _")
+    hiveconf.write_conf(HIVE / "rig.conf", {"WORKER_NAME": name})
+    hiveconf.write_conf(DASH_CONF, {"RIG_NAME": name})
+    _sync()
+
+
 def ensure_worker_name() -> str:
-    """ยังไม่ได้ตั้งชื่อ worker → ตั้งจาก 4 หลักท้ายของ MAC การ์ดแลน (rig-3fa2) แล้วเขียนกลับลง rig.conf
+    """ชื่อเครื่อง: RIG_NAME ใน dashboard.conf (บรรทัดแรก แก้ง่าย) → ถ้าว่างใช้ WORKER_NAME ใน rig.conf
+    → ถ้าว่างทั้งคู่ ตั้งเองจาก 4 หลักท้ายของ MAC การ์ดแลน (rig-3fa2) · แล้วเขียนให้สองไฟล์ตรงกันเสมอ
     หลาย rig ใช้แฟลชที่เขียนจากไฟล์เดียวกันได้ ชื่อไม่ชนกันที่ pool / เราเตอร์ / แท็บฟาร์ม"""
     rig_conf = HIVE / "rig.conf"
-    name = (hiveconf.read_conf(rig_conf).get("WORKER_NAME") or "").strip()
-    if name.lower() not in AUTO_NAMES:
-        return name
-    mac = lan_mac()
-    tail = mac.replace(":", "")[-4:] if mac else secrets.token_hex(2)
-    name = f"rig-{tail}"
-    hiveconf.write_conf(rig_conf, {"WORKER_NAME": name})
-    _sync()
-    log(f"ตั้งชื่อ worker อัตโนมัติ: {name} (จาก MAC {mac or 'สุ่ม'}) — แก้ได้ที่ rig.conf บนแฟลช")
+    want = clean_name(hiveconf.read_conf(DASH_CONF).get("RIG_NAME", ""))
+    have = clean_name(hiveconf.read_conf(rig_conf).get("WORKER_NAME", ""))
+    if want and want.lower() not in AUTO_NAMES:
+        name, why = want, "จาก dashboard.conf"
+    elif have and have.lower() not in AUTO_NAMES:
+        name, why = have, "จาก rig.conf"
+    else:
+        mac = lan_mac()
+        tail = mac.replace(":", "")[-4:] if mac else secrets.token_hex(2)
+        name, why = f"rig-{tail}", f"ตั้งอัตโนมัติจาก MAC {mac or 'สุ่ม'}"
+    changed = False
+    if have != name:
+        hiveconf.write_conf(rig_conf, {"WORKER_NAME": name})
+        changed = True
+    if want != name:
+        hiveconf.write_conf(DASH_CONF, {"RIG_NAME": name})
+        changed = True
+    if changed:
+        _sync()
+    log(f"ชื่อเครื่อง: {name} ({why})")
     return name
 
 
