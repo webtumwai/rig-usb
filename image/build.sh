@@ -13,7 +13,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 OUT=${OUT:-$REPO/out}
 IMG=$OUT/rig-usb.img
-SIZE_MB=${SIZE_MB:-5600}            # เล็กไว้ เขียนแฟลชเร็ว · บูตแรกขยาย root เต็มแฟลชเอง (แฟลช 8 GB ขึ้นไป)
+SIZE_MB=${SIZE_MB:-6400}            # เล็กไว้ เขียนแฟลชเร็ว · บูตแรกขยาย root เต็มแฟลชเอง (แฟลช 8 GB ขึ้นไป)
 SUITE=noble
 MIRROR=${MIRROR:-http://archive.ubuntu.com/ubuntu}
 NV_BRANCHES=${NV_BRANCHES:-"580 570 575 550"}  # 580 = สายสุดท้ายที่ยังรองรับ GTX 10xx (Pascal) + RTX ทุกรุ่น
@@ -83,7 +83,7 @@ in_chroot() { chroot "$R" /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C.U
 say "ติดตั้ง kernel + เครื่องมือระบบ"
 in_chroot apt-get update
 in_chroot apt-get install -y --no-install-recommends \
-  linux-image-generic-hwe-24.04 initramfs-tools linux-firmware \
+  linux-generic-hwe-24.04 initramfs-tools linux-firmware \
   grub-pc-bin grub-efi-amd64-bin grub-efi-amd64-signed shim-signed grub2-common \
   systemd-timesyncd systemd-resolved iproute2 iputils-ping netbase \
   openssh-server sudo python3 curl less nano htop pciutils usbutils lshw \
@@ -105,7 +105,7 @@ echo "$NV" > "$R/etc/rig-nvidia-branch"
 in_chroot apt-get clean   # .deb ที่โหลดมาไม่ต้องเก็บ (พื้นที่ root จำกัด)
 
 say "kernel สำรอง 6.8 (GA) — การ์ดแลนเก่าบนบอร์ดขุด (RTL8105e) ไม่ขึ้นลิงก์บน kernel ใหม่ · rig-netfix สลับให้เอง"
-in_chroot apt-get install -y --no-install-recommends linux-image-generic
+in_chroot apt-get install -y --no-install-recommends linux-generic   # มี headers: ไดรเวอร์ NVIDIA สำเร็จรูปต้องใช้ตอนติดตั้ง
 KGA=$(ls "$R/lib/modules" | grep '^6\.8\.' | sort -V | tail -n1)
 [ -n "$KGA" ] || { echo "ไม่พบ kernel 6.8"; exit 1; }
 in_chroot apt-get install -y --no-install-recommends "linux-modules-nvidia-$NV-$KGA" \
