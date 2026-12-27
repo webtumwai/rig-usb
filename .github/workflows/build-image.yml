@@ -83,6 +83,7 @@ jobs:
           retention-days: 7
       - name: Compress
         run: |
+          sudo chown $USER out/rig-usb.img
           xz -T0 -6 -v out/rig-usb.img
           (cd out && sha256sum rig-usb.img.xz > rig-usb.img.xz.sha256)
           ls -lh out

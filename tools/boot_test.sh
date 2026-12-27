@@ -5,6 +5,7 @@
 set -euo pipefail
 SRC=$1; MODE=$2; DIR=$3
 mkdir -p "$DIR"
+DIR=$(realpath "$DIR")   # QEMU -daemonize ย้ายไป / → path ต้องเต็ม
 # ผลทดสอบให้ผู้ใช้ปกติ (playwright) เขียนต่อได้
 trap 'chown -R "${SUDO_UID:-0}:${SUDO_GID:-0}" "$DIR" 2>/dev/null || true' EXIT
 IMG=$DIR/test.img
