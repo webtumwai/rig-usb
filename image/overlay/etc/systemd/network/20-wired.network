@@ -10,3 +10,6 @@ IPv6AcceptRA=yes
 [DHCPv4]
 UseDomains=yes
 SendHostname=yes
+# แบบ HiveOS: ขอ IP ด้วย MAC ของการ์ดแลน (เราเตอร์จำ IP เดิมของเครื่องได้ แม้เขียนแฟลชใหม่)
+ClientIdentifier=mac
+RouteMetric=10
