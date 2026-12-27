@@ -63,7 +63,7 @@ echo "ไม่มีรหัสผ่าน → HTTP $code (ต้องเป
 echo "$code" > "$DIR/noauth_code.txt"
 
 if [ "$ok" = 1 ]; then
-  [ "${4:-}" = ga ] && { grep -a -o "Linux version [0-9.a-z-]*" "$DIR/serial.log" | head -n1; grep -aq "Linux version 6\.8\." "$DIR/serial.log" || { echo "❌ ไม่ได้บูต kernel 6.8"; ok=0; }; }
+  [ "${4:-}" = ga ] && { grep -a -o "Ubuntu [0-9.]*-[0-9]*-generic" "$DIR/serial.log" | head -n1; grep -aq "Ubuntu 6\.8\." "$DIR/serial.log" || { echo "❌ ไม่ได้บูต kernel 6.8"; ok=0; }; }
   python3 -c "import json;s=json.load(open('$DIR/state.json'));print('worker',s['rig']['worker'],'platform',s['rig']['platform'],'ips',s['rig']['ips'],'installed',s['miner']['installed'])"
 else
   echo "❌ หน้าเว็บไม่ขึ้น"; tail -n 80 "$DIR/serial.log"
