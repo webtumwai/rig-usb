@@ -58,7 +58,7 @@ debootstrap --arch=amd64 --variant=minbase --components=main,restricted,universe
 
 mkdir -p "$R/boot/efi" "$R/rigconf"
 mount "${LOOP}p2" "$R/boot/efi"
-mount "${LOOP}p3" "$R/rigconf"
+mount -o iocharset=utf8,shortname=mixed "${LOOP}p3" "$R/rigconf"
 for m in dev dev/pts proc sys run; do mount --bind "/$m" "$R/$m"; done
 
 cat > "$R/etc/apt/sources.list" <<EOF
