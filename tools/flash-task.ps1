@@ -34,8 +34,10 @@ if ($req.action -eq "readhive") {
   if (-not $p) { Finish $false "ไม่พบพาร์ทิชัน Linux" }
   $len = [Math]::Min([int64]$req.bytes, [int64]$p.Size)
   Say "อ่านพาร์ทิชัน $($p.PartitionNumber) offset $($p.Offset) ยาว $len ไบต์ (อ่านอย่างเดียว)"
+  $ErrorActionPreference = "Continue"   # stderr ของ python ห้ามทำให้สคริปต์ตายก่อนเขียนผล
   & $Python -I (Join-Path $PSScriptRoot "read_part.py") $d.Number $p.Offset $len (Join-Path $Out "hive-root.img") 2>&1 | ForEach-Object { Say "$_" }
-  if ($LASTEXITCODE -ne 0) { Finish $false "อ่านไม่สำเร็จ" }
+  $code = $LASTEXITCODE; $ErrorActionPreference = "Stop"
+  if ($code -ne 0) { Finish $false "อ่านไม่สำเร็จ" }
   Finish $true "คัดลอกส่วนต้นของระบบ HiveOS ไว้ที่ out\hive-root.img แล้ว"
 }
 
@@ -68,8 +70,10 @@ Say "สำรองค่าตั้งไว้ที่ $bak"
 Set-Disk -Number $d.Number -IsReadOnly $false -ErrorAction SilentlyContinue
 Set-Disk -Number $d.Number -IsOffline $true
 Say "ตั้งดิสก์เป็น offline แล้ว เริ่มเขียน"
+$ErrorActionPreference = "Continue"
 & $Python -I (Join-Path $PSScriptRoot "flash_write.py") $d.Number $img $Progress 2>&1 | ForEach-Object { Say "$_" }
 $code = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
 Set-Disk -Number $d.Number -IsOffline $false
 Update-HostStorageCache
 if ($code -ne 0) { Finish $false "เขียนแฟลชไม่สำเร็จ (python exit $code) — ค่าตั้งเดิมอยู่ที่ $bak" }

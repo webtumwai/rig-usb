@@ -172,7 +172,8 @@ GIMG=vmlinuz-$KGA
 GINI=initrd.img-$KGA
 in_chroot update-initramfs -u -k all
 ls -la "$R/boot"
-CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 consoleblank=0 pcie_aspm=off fsck.repair=yes console=ttyS0,115200 console=tty0"
+# ค่าบูตแบบ HiveOS 261130 (kernel 6.18 + r8169 ใช้ได้บน BTC79X5) · ห้ามใส่ pcie_aspm=off: r8169 ปิด ASPM ให้ Realtek รุ่นเก่าไม่ได้ → การ์ดแลน RTL8105e ไม่ขึ้นลิงก์
+CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 text consoleblank=0 intel_pstate=disable pci=noaer iommu=soft usbcore.autosuspend=-1 mitigations=off fsck.repair=yes console=ttyS0,115200 console=tty0"
 mkdir -p "$R/boot/grub"
 cat > "$R/boot/grub/grub.cfg" <<EOF
 set timeout=3
