@@ -13,7 +13,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 OUT=${OUT:-$REPO/out}
 IMG=$OUT/rig-usb.img
-SIZE_MB=${SIZE_MB:-7000}            # พอดีแฟลช 8 GB (ของจริงมัก ~7.4 GB)
+SIZE_MB=${SIZE_MB:-4800}            # เล็กไว้ เขียนแฟลชเร็ว · บูตแรกขยาย root เต็มแฟลชเอง (แฟลช 8 GB ขึ้นไป)
 SUITE=noble
 MIRROR=${MIRROR:-http://archive.ubuntu.com/ubuntu}
 NV_BRANCHES=${NV_BRANCHES:-"580 570 575 550"}  # 580 = สายสุดท้ายที่ยังรองรับ GTX 10xx (Pascal) + RTX ทุกรุ่น
