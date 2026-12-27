@@ -20,6 +20,12 @@ sed -i 's/^WEB_PASSWORD=.*/WEB_PASSWORD="citest"/' /mnt/rigconf-test/dashboard.c
 sed -i 's/^WORKER_NAME=.*/WORKER_NAME="ci-rig"/' /mnt/rigconf-test/hive-config/rig.conf || true
 ls -la /mnt/rigconf-test /mnt/rigconf-test/hive-config
 umount /mnt/rigconf-test
+if [ "${4:-}" = ga ]; then   # ทดสอบ kernel สำรอง: ตั้ง saved_entry=ga แบบที่ rig-netfix ทำ
+  mkdir -p /mnt/rigroot-test; mount "${LOOP}p3" /mnt/rigroot-test
+  grub-editenv /mnt/rigroot-test/boot/grub/grubenv set saved_entry=ga
+  grub-editenv /mnt/rigroot-test/boot/grub/grubenv list
+  umount /mnt/rigroot-test
+fi
 losetup -d "$LOOP"
 
 ACCEL="-accel tcg"
@@ -57,6 +63,7 @@ echo "ไม่มีรหัสผ่าน → HTTP $code (ต้องเป
 echo "$code" > "$DIR/noauth_code.txt"
 
 if [ "$ok" = 1 ]; then
+  [ "${4:-}" = ga ] && { grep -a -o "Linux version [0-9.a-z-]*" "$DIR/serial.log" | head -n1; grep -aq "Linux version 6\.8\." "$DIR/serial.log" || { echo "❌ ไม่ได้บูต kernel 6.8"; ok=0; }; }
   python3 -c "import json;s=json.load(open('$DIR/state.json'));print('worker',s['rig']['worker'],'platform',s['rig']['platform'],'ips',s['rig']['ips'],'installed',s['miner']['installed'])"
 else
   echo "❌ หน้าเว็บไม่ขึ้น"; tail -n 80 "$DIR/serial.log"

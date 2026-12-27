@@ -43,7 +43,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq debootstrap fdisk dosfstools e2fsprogs qemu-system-x86 ovmf socat netpbm \
+          sudo apt-get install -y -qq debootstrap fdisk dosfstools grub-common e2fsprogs qemu-system-x86 ovmf socat netpbm \
             xz-utils fonts-thai-tlwg >/dev/null
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
@@ -79,6 +79,11 @@ jobs:
       - name: Stop BIOS VM
         if: always()
         run: sudo kill $(cat out/test-bios/qemu.pid) 2>/dev/null || true
+      - name: Boot test (fallback kernel 6.8 chosen via grubenv, legacy BIOS)
+        run: sudo bash tools/boot_test.sh out/rig-usb.img bios out/test-ga ga
+      - name: Stop GA VM
+        if: always()
+        run: sudo kill $(cat out/test-ga/qemu.pid) 2>/dev/null || true
       - name: Collect test results
         if: always()
         run: |
@@ -91,6 +96,7 @@ jobs:
           path: |
             out/test-uefi
             out/test-bios
+            out/test-ga
             out/release.txt
           retention-days: 7
       - name: Compress

@@ -9,6 +9,10 @@ sec() { echo; echo "===== $* ====="; }
   echo "Rig USB diagnostics  $(date -u '+%Y-%m-%d %H:%M:%S UTC')  up $(cut -d. -f1 /proc/uptime)s"
   cat /etc/rig-usb-release 2>/dev/null
   echo "host $(hostname)  kernel $(uname -r)"
+  echo "cmdline: $(cat /proc/cmdline)"
+  echo "grubenv: $(grub-editenv /boot/grub/grubenv list 2>/dev/null | xargs)  tried-ga: $([ -f /var/lib/rig/tried-ga ] && echo yes || echo no)"
+  sec "LAN fix (this boot)"; cat /run/rig/netfix.log 2>/dev/null || echo "(not run yet)"
+  sec "LAN fix (last saved)"; cat /var/lib/rig/netfix-last.log 2>/dev/null
   sec "network links";     ip -br link; ip -br addr
   sec "routes";            ip route
   sec "networkctl";        networkctl list --no-pager 2>&1; networkctl status --no-pager 2>&1 | head -n 60

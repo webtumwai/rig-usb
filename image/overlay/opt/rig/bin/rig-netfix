@@ -1,0 +1,59 @@
+#!/bin/bash
+# The BTC79X5 rig (Realtek RTL8105e, r8169) booted fine but never saw carrier on kernel 7.0 while HiveOS worked.
+# No monitor on the rig, so: try the usual link fixes one by one; if none works, reboot once into the older
+# 6.8 kernel ("ga" GRUB entry) and keep it if the link comes up there. Every step is logged for rig-diag.
+LOG=/run/rig/netfix.log
+KEEP=/var/lib/rig/netfix-last.log
+mkdir -p /run/rig /var/lib/rig
+exec > >(tee "$LOG") 2>&1
+say() { echo "$(date '+%H:%M:%S') $*"; }
+ENV=/boot/grub/grubenv
+FLAVOR=hwe; case "$(uname -r)" in 6.8.*) FLAVOR=ga ;; esac
+ifaces() { for i in /sys/class/net/en* /sys/class/net/eth*; do [ -e "$i/device" ] && basename "$i"; done; }
+up() { for n in $(ifaces); do [ "$(cat /sys/class/net/$n/carrier 2>/dev/null)" = 1 ] && { echo "$n"; return 0; }; done; return 1; }
+waitup() { for _ in $(seq 1 "$1"); do up >/dev/null && return 0; sleep 1; done; return 1; }
+
+say "kernel $(uname -r) ($FLAVOR) · LAN: $(ifaces | tr '\n' ' ')"
+[ -n "$(ifaces)" ] || { say "no wired LAN interface at all"; cp "$LOG" "$KEEP"; exit 0; }
+
+done_ok() {
+  say "carrier OK on $(up) after: $1"
+  if [ "$FLAVOR" = ga ] && [ -f /var/lib/rig/tried-ga ]; then
+    grub-editenv "$ENV" set saved_entry=ga && say "older kernel fixed the LAN → keep booting it (saved_entry=ga)"
+  fi
+  cp "$LOG" "$KEEP"; sync; exit 0
+}
+
+waitup 15 && done_ok "nothing (link came up by itself)"
+for n in $(ifaces); do say "$n: $(ethtool "$n" 2>/dev/null | grep -E 'Speed|Duplex|Link detected' | xargs)"; done
+
+step() { say "try: $1"; shift; for n in $(ifaces); do "$@" "$n" >/dev/null 2>&1; done; }
+eee_off()   { ethtool --set-eee "$1" eee off; }
+bounce()    { ip link set "$1" down; sleep 2; ip link set "$1" up; }
+renego()    { ethtool -r "$1"; }
+force100()  { ethtool -s "$1" speed 100 duplex full autoneg off; }
+adv100()    { ethtool -s "$1" autoneg on advertise 0x00f; }   # 10/100 half+full only
+
+step "disable EEE (energy efficient ethernet)" eee_off; waitup 12 && done_ok "EEE off"
+step "link down/up" bounce;                        waitup 15 && done_ok "link bounce"
+step "restart auto-negotiation" renego;            waitup 12 && done_ok "renegotiate"
+step "advertise 10/100 only" adv100;               waitup 12 && done_ok "advertise 10/100"
+step "force 100 Mb/s full duplex" force100;        waitup 12 && done_ok "forced 100/full"
+DRV=$(basename "$(readlink /sys/class/net/$(ifaces | head -n1)/device/driver 2>/dev/null)")
+if [ -n "$DRV" ]; then
+  say "try: reload driver $DRV"; modprobe -r "$DRV"; sleep 3; modprobe "$DRV"; sleep 3
+  for n in $(ifaces); do ethtool --set-eee "$n" eee off >/dev/null 2>&1; ip link set "$n" up; done
+  waitup 20 && done_ok "driver reload"
+fi
+
+say "no carrier after every fix"
+if [ "$FLAVOR" = hwe ] && [ ! -f /var/lib/rig/tried-ga ] && grep -q 'menuentry.*--id ga' /boot/grub/grub.cfg; then
+  touch /var/lib/rig/tried-ga
+  grub-editenv "$ENV" set next_entry=ga
+  say "rebooting ONCE into the older kernel 6.8 (HiveOS-era driver behaviour)"
+  cp "$LOG" "$KEEP"; /opt/rig/bin/rig-diag; sync
+  systemctl reboot
+  exit 0
+fi
+[ "$FLAVOR" = ga ] && say "older kernel did not help either — check cable/switch port; see diag.txt"
+cp "$LOG" "$KEEP"; sync

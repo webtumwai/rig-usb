@@ -103,6 +103,14 @@ in_chroot apt-get install -y --no-install-recommends \
   "libnvidia-compute-$NV" "nvidia-compute-utils-$NV" "libnvidia-cfg1-$NV"
 echo "$NV" > "$R/etc/rig-nvidia-branch"
 
+say "kernel สำรอง 6.8 (GA) — การ์ดแลนเก่าบนบอร์ดขุด (RTL8105e) ไม่ขึ้นลิงก์บน kernel ใหม่ · rig-netfix สลับให้เอง"
+in_chroot apt-get install -y --no-install-recommends linux-image-generic
+KGA=$(ls "$R/lib/modules" | grep '^6\.8\.' | sort -V | tail -n1)
+[ -n "$KGA" ] || { echo "ไม่พบ kernel 6.8"; exit 1; }
+in_chroot apt-get install -y --no-install-recommends "linux-modules-nvidia-$NV-$KGA" \
+  || echo "⚠ ไม่มีไดรเวอร์ NVIDIA สำเร็จรูปสำหรับ $KGA (kernel สำรองจะได้แค่เน็ต)"
+echo "kernel หลัก $KVER · สำรอง $KGA"
+
 say "ผู้ใช้ / ภาษา / service"
 in_chroot sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
 in_chroot locale-gen >/dev/null
@@ -143,7 +151,7 @@ echo "SRBMiner $VER → ${EXE#$R}"
 
 say "เปิด/ปิด service"
 in_chroot systemctl enable systemd-networkd systemd-resolved systemd-timesyncd \
-  rig-firstboot.service rig-setup.service rig-dashboard.service rig-console.service rig-diag.timer
+  rig-firstboot.service rig-setup.service rig-dashboard.service rig-console.service rig-diag.timer rig-netfix.service
 in_chroot systemctl enable nvidia-persistenced.service || echo "nvidia-persistenced: static/ไม่มี (ข้าม)"
 in_chroot systemctl disable ssh.service ssh.socket 2>/dev/null || true   # usb_setup เปิดให้เมื่อตั้ง SSH_PASSWORD
 in_chroot systemctl mask systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer \
@@ -157,27 +165,40 @@ Web dashboard: http://\4:8080   (status screen: Alt+F1)
 EOF
 
 say "GRUB (UEFI + BIOS)"
-KIMG=$(cd "$R/boot" && ls vmlinuz-* | sort -V | tail -n1)
-KINI=initrd.img-${KIMG#vmlinuz-}
-in_chroot update-initramfs -u -k "${KIMG#vmlinuz-}"
+KIMG=vmlinuz-$KVER
+KINI=initrd.img-$KVER
+GIMG=vmlinuz-$KGA
+GINI=initrd.img-$KGA
+in_chroot update-initramfs -u -k all
+ls -la "$R/boot"
 CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 consoleblank=0 pcie_aspm=off fsck.repair=yes console=ttyS0,115200 console=tty0"
 mkdir -p "$R/boot/grub"
 cat > "$R/boot/grub/grub.cfg" <<EOF
 set timeout=3
-set default=0
-insmod part_gpt
+insmod part_msdos
 insmod ext2
 search --no-floppy --fs-uuid --set=root $ROOT_UUID
+set prefix=(\$root)/boot/grub
+# rig-netfix เลือก kernel ให้: next_entry = ลองครั้งเดียว · saved_entry = ใช้ตลอด (เครื่องไม่มีจอ เลือกเมนูเองไม่ได้)
+load_env
+set default=hwe
+if [ "\${saved_entry}" ] ; then set default="\${saved_entry}" ; fi
+if [ "\${next_entry}" ] ; then set default="\${next_entry}" ; set next_entry= ; save_env next_entry ; fi
 if loadfont unicode ; then set gfxmode=auto ; insmod all_video ; terminal_output gfxterm ; fi
-menuentry "Rig USB - mine" {
+menuentry "Rig USB - mine (kernel $KVER)" --id hwe {
   linux /boot/$KIMG $CMDLINE
   initrd /boot/$KINI
 }
-menuentry "Rig USB - safe graphics (nomodeset)" {
+menuentry "Rig USB - older kernel $KGA (old LAN chips)" --id ga {
+  linux /boot/$GIMG $CMDLINE
+  initrd /boot/$GINI
+}
+menuentry "Rig USB - safe graphics (nomodeset)" --id safe {
   linux /boot/$KIMG $CMDLINE nomodeset
   initrd /boot/$KINI
 }
 EOF
+in_chroot grub-editenv /boot/grub/grubenv create
 in_chroot grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
 in_chroot grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
   --removable --no-nvram --uefi-secure-boot
@@ -201,7 +222,7 @@ truncate -s 0 "$R/etc/machine-id"; rm -f "$R/var/lib/dbus/machine-id"
 ln -sf /run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"
 cat > "$R/etc/rig-usb-release" <<EOF
 built=$(date -u +%Y-%m-%dT%H:%MZ)
-kernel=${KIMG#vmlinuz-}
+kernel=$KVER (fallback $KGA)
 nvidia=$NV
 srbminer=$VER
 commit=${GITHUB_SHA:-local}

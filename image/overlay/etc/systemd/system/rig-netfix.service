@@ -1,0 +1,13 @@
+[Unit]
+Description=Bring up a stubborn wired LAN link (old Realtek RTL810x/8111 on mining boards), fall back to the older kernel
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/rig/bin/rig-netfix
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
