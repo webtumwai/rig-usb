@@ -88,7 +88,7 @@ in_chroot apt-get install -y --no-install-recommends \
   systemd-timesyncd systemd-resolved iproute2 iputils-ping netbase \
   openssh-server sudo python3 curl less nano htop pciutils usbutils lshw \
   dosfstools e2fsprogs cloud-guest-utils gdisk parted tzdata kbd locales \
-  ocl-icd-libopencl1 lm-sensors
+  ocl-icd-libopencl1 lm-sensors ethtool
 
 KVER=$(ls "$R/lib/modules" | sort -V | tail -n1)
 say "kernel $KVER — หาไดรเวอร์ NVIDIA แบบคอมไพล์มาแล้ว (signed · ไม่ต้องใช้ DKMS)"
@@ -143,7 +143,7 @@ echo "SRBMiner $VER → ${EXE#$R}"
 
 say "เปิด/ปิด service"
 in_chroot systemctl enable systemd-networkd systemd-resolved systemd-timesyncd \
-  rig-firstboot.service rig-setup.service rig-dashboard.service rig-console.service
+  rig-firstboot.service rig-setup.service rig-dashboard.service rig-console.service rig-diag.timer
 in_chroot systemctl enable nvidia-persistenced.service || echo "nvidia-persistenced: static/ไม่มี (ข้าม)"
 in_chroot systemctl disable ssh.service ssh.socket 2>/dev/null || true   # usb_setup เปิดให้เมื่อตั้ง SSH_PASSWORD
 in_chroot systemctl mask systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer \

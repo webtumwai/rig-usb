@@ -1,0 +1,9 @@
+[Unit]
+Description=Rig diagnostics 90 s after boot, then every 10 minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

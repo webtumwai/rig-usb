@@ -1,0 +1,7 @@
+[Unit]
+Description=Write rig diagnostics to the RIGCONF drive (read it from Windows when there is no monitor)
+RequiresMountsFor=/rigconf
+
+[Service]
+Type=oneshot
+ExecStart=/opt/rig/bin/rig-diag

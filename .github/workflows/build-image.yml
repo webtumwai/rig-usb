@@ -59,9 +59,21 @@ jobs:
         run: pip install -q playwright==1.49.1 && python3 -m playwright install --with-deps chromium >/dev/null
       - name: Screenshots from the booted image
         run: python3 tools/shots.py http://127.0.0.1:18080 out/test-uefi/shots
-      - name: Stop UEFI VM
+      - name: Stop UEFI VM (after the 90 s diagnostics have been written)
         if: always()
-        run: sudo kill $(cat out/test-uefi/qemu.pid) 2>/dev/null || true
+        run: |
+          sleep 40
+          sudo kill $(cat out/test-uefi/qemu.pid) 2>/dev/null || true
+          sleep 3
+      - name: Read diag.txt the rig wrote to RIGCONF
+        run: |
+          L=$(sudo losetup --show -fP out/test-uefi/test.img)
+          sudo mkdir -p /mnt/rc && sudo mount -o ro ${L}p1 /mnt/rc
+          ls -la /mnt/rc /mnt/rc/logs
+          sudo cp /mnt/rc/logs/diag.txt out/test-uefi/diag.txt
+          sudo umount /mnt/rc; sudo losetup -d $L
+          sudo chown $USER out/test-uefi/diag.txt
+          head -n 40 out/test-uefi/diag.txt
       - name: Boot test (legacy BIOS)
         run: sudo bash tools/boot_test.sh out/rig-usb.img bios out/test-bios
       - name: Stop BIOS VM

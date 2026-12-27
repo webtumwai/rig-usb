@@ -1,0 +1,27 @@
+#!/bin/bash
+# Headless diagnostics: write what the rig sees to the RIGCONF drive (readable from Windows) — no monitor needed.
+# Runs 90 s after boot and every 10 min (rig-diag.timer). Keeps the previous report as diag-prev.txt.
+OUT=/rigconf/logs
+mkdir -p "$OUT" || exit 0
+[ -f "$OUT/diag.txt" ] && [ -n "$(find "$OUT/diag.txt" -mmin +5 2>/dev/null)" ] && mv -f "$OUT/diag.txt" "$OUT/diag-prev.txt"
+sec() { echo; echo "===== $* ====="; }
+{
+  echo "Rig USB diagnostics  $(date -u '+%Y-%m-%d %H:%M:%S UTC')  up $(cut -d. -f1 /proc/uptime)s"
+  cat /etc/rig-usb-release 2>/dev/null
+  echo "host $(hostname)  kernel $(uname -r)"
+  sec "network links";     ip -br link; ip -br addr
+  sec "routes";            ip route
+  sec "networkctl";        networkctl list --no-pager 2>&1; networkctl status --no-pager 2>&1 | head -n 60
+  sec "networkd log";      journalctl -b -u systemd-networkd --no-pager 2>&1 | tail -n 60
+  sec "ethernet hardware"; lspci -nnk 2>/dev/null | grep -A3 -iE "ethernet|network"
+  for i in /sys/class/net/e*; do [ -e "$i" ] || continue; n=$(basename "$i")
+    echo "-- $n carrier=$(cat "$i/carrier" 2>/dev/null) operstate=$(cat "$i/operstate" 2>/dev/null) speed=$(cat "$i/speed" 2>/dev/null) driver=$(basename "$(readlink "$i/device/driver" 2>/dev/null)")"
+    ethtool "$n" 2>/dev/null | grep -E "Speed|Duplex|Link detected"
+  done
+  sec "kernel: network/firmware"; dmesg 2>/dev/null | grep -iE "r8169|r8168|realtek|e1000|igb|igc|atl|eth|enp|link (up|down)|firmware|dhcp" | tail -n 80
+  sec "gpus";              lspci -nn 2>/dev/null | grep -iE "vga|3d controller"; nvidia-smi -L 2>&1 | head -n 20
+  sec "services";          systemctl --failed --no-pager 2>&1; systemctl is-active rig-setup rig-dashboard systemd-networkd 2>&1
+  sec "errors this boot";  journalctl -b -p err --no-pager 2>&1 | tail -n 60
+  sec "dashboard log";     journalctl -b -u rig-dashboard --no-pager 2>&1 | tail -n 40
+} > "$OUT/diag.txt" 2>&1
+sync
