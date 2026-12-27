@@ -23,6 +23,22 @@ try {
 Remove-Item $ResFile, $Progress -ErrorAction SilentlyContinue
 Say "คำขอ $($req.id): disk $($req.disk) serial $($req.serial) image $($req.image)"
 
+# ---------- โหมดอ่านอย่างเดียว: คัดลอกส่วนต้นของพาร์ทิชัน Linux ในแฟลช HiveOS มาให้ Claude ดู kernel/ไดรเวอร์ ----------
+if ($req.action -eq "readhive") {
+  $d = Get-Disk -Number $req.disk -ErrorAction SilentlyContinue
+  if (-not $d -or $d.BusType -ne "USB" -or $d.IsBoot -or $d.IsSystem) { Finish $false "ดิสก์ $($req.disk) ไม่ใช่ USB ที่อ่านได้" }
+  if ("$($d.SerialNumber)".Trim() -ne "$($req.serial)".Trim()) { Finish $false "serial ไม่ตรง — ไม่อ่าน" }
+  $hive = Get-Partition -DiskNumber $d.Number | Get-Volume -ErrorAction SilentlyContinue | Where-Object FileSystemLabel -eq "HIVE"
+  if (-not $hive) { Finish $false "ดิสก์ $($req.disk) ไม่มีพาร์ทิชัน HIVE — ไม่ใช่แฟลช HiveOS" }
+  $p = Get-Partition -DiskNumber $d.Number | Where-Object { $_.GptType -eq "{0fc63daf-8483-4772-8e79-3d69d8477de4}" -or $_.MbrType -eq 131 } | Sort-Object Size -Descending | Select-Object -First 1
+  if (-not $p) { Finish $false "ไม่พบพาร์ทิชัน Linux" }
+  $len = [Math]::Min([int64]$req.bytes, [int64]$p.Size)
+  Say "อ่านพาร์ทิชัน $($p.PartitionNumber) offset $($p.Offset) ยาว $len ไบต์ (อ่านอย่างเดียว)"
+  & $Python -I (Join-Path $PSScriptRoot "read_part.py") $d.Number $p.Offset $len (Join-Path $Out "hive-root.img") 2>&1 | ForEach-Object { Say "$_" }
+  if ($LASTEXITCODE -ne 0) { Finish $false "อ่านไม่สำเร็จ" }
+  Finish $true "คัดลอกส่วนต้นของระบบ HiveOS ไว้ที่ out\hive-root.img แล้ว"
+}
+
 # ---------- ตรวจไฟล์ image ----------
 $img = Join-Path $Out "rig-usb.img"
 if (-not (Test-Path $img)) { Finish $false "ไม่พบ $img" }
