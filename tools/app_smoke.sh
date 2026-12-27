@@ -15,7 +15,7 @@ cat > "$T/conf/data/wallets.json" <<'J'
 [{"id":"w1","coin":"PRL","name":"ทดสอบ","address":"prl1qexampleexampleexampleexample"}]
 J
 echo '{"active_fs":"demo","host":"127.0.0.1","gpu_roles":{"05:00.0":"ai"}}' > "$T/conf/data/settings.json"
-export RIG_USB=1 RIG_CONF_DIR=$T/conf RIG_HIVE_DIR=$T/conf/hive-config RIG_DATA_DIR=$T/data RIG_LOG_DIR=$T/logs \
+export RIG_FARM_OFFLINE=15 RIG_USB=1 RIG_CONF_DIR=$T/conf RIG_HIVE_DIR=$T/conf/hive-config RIG_DATA_DIR=$T/data RIG_LOG_DIR=$T/logs \
        RIG_MINERS_DIR=$T/miners RIG_RUN_INFO=$T/info.json RIG_NO_SYSTEM=1 PATH=$T/bin:$PATH
 cd "$REPO"
 python3 -m app.usb_setup
@@ -27,11 +27,30 @@ t = sys.argv[1]
 s = json.load(open(f"{t}/data/settings.json"))
 assert s["host"] == "0.0.0.0" and s["web_password"] == "citest" and s["autostart_miner"] is True, s
 assert s["active_fs"] == "demo" and s["gpu_roles"] == {}, s
+import re
+from app import hiveconf
+from pathlib import Path
+w = hiveconf.read_conf(Path(f"{t}/conf/hive-config/rig.conf"))["WORKER_NAME"]
+assert re.fullmatch(r"rig-[0-9a-f]{4}", w), w
+print("auto worker name:", w)
 assert json.load(open(f"{t}/data/flightsheets.json"))[0]["id"] == "demo"
 print("usb_setup OK", {k: s[k] for k in ("host", "port", "active_fs", "autostart_miner")})
 P
 nohup python3 -m app.server --no-browser > "$T/server.log" 2>&1 &
 echo $! > /tmp/rig-server.pid
+# rig ปลอมในวง LAN: rig02 ประกาศตลอด · rig03 ประกาศครั้งเดียวแล้วหาย (ต้องขึ้นออฟไลน์)
+nohup python3 - > "$T/peers.log" 2>&1 <<'P' &
+import json, socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def send(**kw):
+    s.sendto(json.dumps({"magic": "rig-farm/1", "port": 8080, "platform": "usb", **kw}).encode(), ("127.0.0.1", 21551))
+time.sleep(4)
+send(id="peer03", worker="rig03", running=False, state="stopped", gpus=6, max_temp=48, power=95, uptime=900)
+while True:
+    send(id="peer02", worker="rig02", running=True, state="mining", hashrate=4.2e9, algo="pearlhash", coin="PRL",
+         gpus=8, max_temp=71, power=1650, accepted=812, rejected=3, mining_for=7300, uptime=7400)
+    time.sleep(3)
+P
 for i in $(seq 1 30); do curl -fsS -u x:citest http://127.0.0.1:8080/api/state -o /tmp/state.json && break; sleep 1; done
 sleep 15   # autostart 8 วิ + เก็บสถิติ
 curl -fsS -u x:citest http://127.0.0.1:8080/api/state -o /tmp/state.json
@@ -43,6 +62,18 @@ print("platform", s["rig"]["platform"], "running", s["miner"]["running"], "total
 assert s["rig"]["platform"] == "usb"
 assert s["miner"]["running"], "autostart ไม่ทำงาน"
 assert s["stats"]["total"] > 0 and all(g["role"] == "mine" for g in s["gpus"])
+P
+sleep 8   # ให้ rig03 เงียบเกิน RIG_FARM_OFFLINE
+curl -fsS -u x:citest http://127.0.0.1:8080/api/farm -o /tmp/farm.json
+python3 - <<'P'
+import json
+f = json.load(open("/tmp/farm.json"))
+rows = {r["worker"]: r for r in f["rows"]}
+print("farm:", [(r["worker"], r["online"], r.get("state"), r.get("self")) for r in f["rows"]], "listening", f["listening"])
+assert f["listening"], f
+assert rows["rig02"]["online"] and rows["rig02"]["running"]
+assert not rows["rig03"]["online"], "rig03 ต้องออฟไลน์"
+assert sum(1 for r in f["rows"] if r.get("self")) == 1
 P
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/state -H 'Host: 10.0.0.5')
 echo "ไม่มีรหัสผ่าน (จาก LAN) → $code"; [ "$code" = 401 ]

@@ -23,6 +23,7 @@
 
 <nav class="tabs" id="tabs">
   <button data-tab="overview" class="active">ภาพรวม</button>
+  <button data-tab="farm">ฟาร์ม <span id="farmBadge" class="nbadge" hidden></span></button>
   <button data-tab="wallets">Wallets</button>
   <button data-tab="fs">Flight Sheets</button>
   <button data-tab="oc">Overclocking</button>
@@ -177,6 +178,26 @@
         <p class="hint wide">Hashrate ขั้นต่ำ = 0 คือไม่ตรวจ hashrate ต่ำ · ให้เวลาวอร์มอัพ 2 นาทีหลังเริ่ม miner</p>
         <div class="wide row"><button class="btn green" type="submit">บันทึก</button></div>
       </form>
+    </div>
+  </section>
+
+  <!-- ฟาร์ม: rig ทุกเครื่องใน LAN -->
+  <section id="tab-farm" class="tab">
+    <div class="cards">
+      <div class="card"><div class="label">เครื่องทั้งหมด</div><div class="big" id="fmTotal">—</div><div class="sub" id="fmGpus">—</div></div>
+      <div class="card"><div class="label">กำลังขุด</div><div class="big t-ok" id="fmMining">—</div><div class="sub" id="fmHash">—</div></div>
+      <div class="card"><div class="label">หยุด / รอ</div><div class="big t-warm" id="fmStopped">—</div><div class="sub">กดชื่อเครื่องเพื่อเปิดหน้าของเครื่องนั้น</div></div>
+      <div class="card"><div class="label">ออฟไลน์</div><div class="big t-hot" id="fmOffline">—</div><div class="sub" id="fmPower">—</div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-h"><span>Rig ในวง LAN นี้</span><span class="muted" id="fmInfo"></span></div>
+      <div class="table-wrap">
+      <table class="list farm">
+        <thead><tr><th>เครื่อง</th><th>สถานะ</th><th class="r">Hashrate</th><th>เหรียญ / Algo</th><th class="r">GPU</th><th class="r">Temp สูงสุด</th><th class="r">Power</th><th class="r">Shares A/R</th><th class="r">ขุดมา</th><th class="r">ล่าสุด</th></tr></thead>
+        <tbody id="farmRows"><tr><td colspan="10" class="muted">กำลังค้นหาเครื่องอื่น…</td></tr></tbody>
+      </table>
+      </div>
+      <p class="hint" style="padding:0 14px 12px">ทุกเครื่องประกาศสถานะให้กันทุก 10 วินาทีในวง LAN เดียวกัน (UDP พอร์ต 21551) — ไม่ต้องกรอก IP · ไม่ส่ง wallet/รหัสผ่าน · เปิดหน้าเครื่องอื่นต้องใช้รหัสผ่านของเครื่องนั้น · ไม่ได้ยินเกิน 1 นาที = ออฟไลน์</p>
     </div>
   </section>
 

@@ -99,6 +99,12 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px}
 .autobox ul{margin:6px 0 0;padding-left:18px;color:var(--muted)}
 .bar{height:6px;background:var(--bg);border-radius:3px;margin-top:8px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--accent);transition:width .5s}
+/* ฟาร์ม */
+.nbadge{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--red);color:#fff;font-size:11px;line-height:18px;text-align:center;margin-left:4px}
+.farm tr.offline td{opacity:.55}.farm tr.offline td:first-child,.farm tr.offline td.st{opacity:1}
+.farm .wk{font-weight:600}.farm .wk a{color:var(--text);text-decoration:none;border-bottom:1px dashed var(--muted)}
+.farm .me{font-size:11px;color:var(--accent);margin-left:6px}
+.farm .pl{font-size:11px;color:var(--muted);margin-left:6px}
 /* Flight sheets เป็นการ์ดบนมือถือ */
 @media(max-width:700px){
   .list,.list tbody{display:block;width:100%}
@@ -106,7 +112,9 @@ code{background:var(--bg);padding:1px 5px;border-radius:4px}
   .list tr{display:block;padding:10px 14px;border-bottom:1px solid var(--line)}
   .list td{display:block;border:0;padding:2px 0;white-space:normal;word-break:break-all;max-width:none}
   .list td.star{display:inline}
-  .list td.fs-name{display:inline;font-weight:600;font-size:15px}
+  .list td.fs-name,.farm td.wk{display:inline;font-weight:600;font-size:15px}
+  .farm td.st{display:inline;margin-left:8px}
+  .farm td.r{text-align:left}
   .list td[data-l]::before{content:attr(data-l) ": ";color:var(--muted)}
   .list td.acts{display:flex;padding-top:8px}
 }

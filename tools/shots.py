@@ -19,7 +19,7 @@ with sync_playwright() as p:
         page.goto(url + "/", wait_until="networkidle")
         page.wait_for_timeout(2500)
         page.screenshot(path=str(out / f"{label}-overview.png"), full_page=True)
-        for tab in ("oc", "wd", "settings", "fs"):
+        for tab in ("farm", "oc", "wd", "settings", "fs"):
             page.click(f'#tabs button[data-tab="{tab}"]')
             page.wait_for_timeout(1500)
             page.screenshot(path=str(out / f"{label}-{tab}.png"), full_page=True)

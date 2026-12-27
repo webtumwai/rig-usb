@@ -130,6 +130,42 @@ def setup_settings() -> dict:
     return {"password": pw, "port": settings["port"], "ssh": conf.get("SSH_PASSWORD", "")}
 
 
+AUTO_NAMES = {"", "rig01", "rig"}  # ค่าเริ่มต้นเดิม = ยังไม่ได้ตั้ง
+
+
+def lan_mac() -> str:
+    """MAC ของการ์ดแลนแบบสาย (เรียงตามชื่อ interface ให้ได้ตัวเดิมทุกบูต) · ไม่มี = ''"""
+    net = Path("/sys/class/net")
+    try:
+        names = sorted(n.name for n in net.iterdir() if n.name.startswith(("en", "eth")))
+    except OSError:
+        return ""
+    for n in names:
+        try:
+            mac = (net / n / "address").read_text().strip().lower()
+        except OSError:
+            continue
+        if mac and mac != "00:00:00:00:00:00":
+            return mac
+    return ""
+
+
+def ensure_worker_name() -> str:
+    """ยังไม่ได้ตั้งชื่อ worker → ตั้งจาก 4 หลักท้ายของ MAC การ์ดแลน (rig-3fa2) แล้วเขียนกลับลง rig.conf
+    หลาย rig ใช้แฟลชที่เขียนจากไฟล์เดียวกันได้ ชื่อไม่ชนกันที่ pool / เราเตอร์ / แท็บฟาร์ม"""
+    rig_conf = HIVE / "rig.conf"
+    name = (hiveconf.read_conf(rig_conf).get("WORKER_NAME") or "").strip()
+    if name.lower() not in AUTO_NAMES:
+        return name
+    mac = lan_mac()
+    tail = mac.replace(":", "")[-4:] if mac else secrets.token_hex(2)
+    name = f"rig-{tail}"
+    hiveconf.write_conf(rig_conf, {"WORKER_NAME": name})
+    _sync()
+    log(f"ตั้งชื่อ worker อัตโนมัติ: {name} (จาก MAC {mac or 'สุ่ม'}) — แก้ได้ที่ rig.conf บนแฟลช")
+    return name
+
+
 def setup_system(ssh_password: str) -> None:
     rig = hiveconf.read_conf(HIVE / "rig.conf")
     name = re.sub(r"[^a-z0-9-]+", "-", (rig.get("WORKER_NAME") or "rig").lower()).strip("-")[:40] or "rig"
@@ -172,6 +208,7 @@ def main() -> None:
         log(f"ไม่พบ {RIGCONF} — ใช้ค่าในเครื่อง")
         RIGCONF.mkdir(parents=True, exist_ok=True)
     ensure_defaults()
+    ensure_worker_name()
     info = setup_settings()
     ssh = info.pop("ssh")
     if os.environ.get("RIG_NO_SYSTEM") != "1":  # ทดสอบบนเครื่องอื่น: ไม่แตะชื่อเครื่อง/เขตเวลา/SSH

@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 from . import gpu as gpumod
 from . import hiveconf, oc_presets, oc_task
 from . import plat
+from .farm import Farm
 from .plat import USB, WINDOWS
 from .miner import Miner, bus_key, clean_extra, migrate_flight_sheet, version_from_url
 
@@ -815,6 +816,31 @@ class State:
             self.restart_mining(f"watchdog: hashrate ต่ำนาน {low_min:.0f} นาที")
             # นับเวลาต่อสำหรับ reboot (ไม่รีเซ็ต low_since)
 
+    # ---------- ฟาร์ม (สรุปสถานะที่ประกาศให้ rig เครื่องอื่นใน LAN) ----------
+    def farm_summary(self) -> dict:
+        st, mi, fs = self.stats, self.miner, self.active_fs() or {}
+        temps = [g["temperature_gpu"] for g in self.gpus if isinstance(g.get("temperature_gpu"), (int, float))]
+        if mi.running:
+            state = "mining"
+        elif self.critical_stop:
+            state = "hot"
+        elif self.mine_wanted and self.role_stopped:
+            state = "waiting"
+        elif not fs:
+            state = "no_fs"
+        else:
+            state = "stopped"
+        return {
+            "worker": self.worker(), "port": int(self.settings.get("port") or 8080), "platform": plat.PLATFORM,
+            "running": mi.running, "state": state, "hashrate": st["total"] if mi.running else 0.0,
+            "algo": st.get("algo") or fs.get("algo") or "", "coin": fs.get("coin") or "",
+            "gpus": len(self.gpus), "max_temp": max(temps) if temps else None,
+            "power": round(sum((g.get("power_draw") or 0) for g in self.gpus), 1),
+            "accepted": st["accepted"], "rejected": st["rejected"],
+            "mining_for": time.time() - mi.started_at if mi.running and mi.started_at else 0,
+            "uptime": time.time() - self.boot,
+        }
+
     # ---------- snapshot ----------
     def snapshot(self) -> dict:
         rig = self.rig()
@@ -938,6 +964,9 @@ class Handler(BaseHTTPRequestHandler):
         s = STATE
         if path == "/api/state":
             return self._json(s.snapshot())
+        if path == "/api/farm":
+            farm = getattr(s, "farm", None)
+            return self._json(farm.table() if farm else {"rows": [], "listening": False, "error": "ปิดฟาร์มอยู่"})
         if path == "/api/history":
             return self._json(list(s.history))
         if path == "/api/log":
@@ -1184,6 +1213,9 @@ def main():
             STATE.event("info", "ซิงก์นาฬิกาเครื่องกับเซิร์ฟเวอร์เวลาแล้ว (Windows Time)")
         threading.Thread(target=fix_clock, daemon=True).start()
     threading.Thread(target=STATE.loop, daemon=True).start()
+    if STATE.settings.get("farm_enabled", True):  # ประกาศ/ฟัง rig เครื่องอื่นใน LAN (แท็บ ฟาร์ม)
+        STATE.farm = Farm(DATA, STATE.farm_summary, STATE.event)
+        STATE.farm.start()
     if STATE.settings.get("autostart_miner") and STATE.active_fs():
         def delayed():
             time.sleep(8)

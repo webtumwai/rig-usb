@@ -38,6 +38,7 @@ $('#tabs').addEventListener('click', e => {
   if (currentTab === 'wallets') loadWallets();
   if (['oc', 'wd', 'settings'].includes(currentTab)) loadConfig();
   if (currentTab === 'log') loadLog();
+  if (currentTab === 'farm') loadFarm();
 });
 
 // ---------- miner control ----------
@@ -491,7 +492,47 @@ async function loadLog() {
 }
 
 refresh().then(() => { const t = location.hash.slice(1); if (t) $(`#tabs button[data-tab="${CSS.escape(t)}"]`)?.click(); }); drawChart();
+// ---------- ฟาร์ม ----------
+const FARM_STATE = { mining: ['on', 'กำลังขุด'], stopped: ['off', 'หยุด'], hot: ['off', 'ร้อนเกิน · หยุด'],
+  waiting: ['wait', 'พักขุด'], no_fs: ['wait', 'ยังไม่มี flight sheet'] };
+const PLAT = { windows: 'Windows', usb: 'USB', linux: 'Linux' };
+async function loadFarm() {
+  let f; try { f = await api('/api/farm'); } catch (e) { return; }
+  const rows = f.rows || [], on = rows.filter(r => r.online);
+  const off = rows.length - on.length, mining = on.filter(r => r.running);
+  const badge = $('#farmBadge'); badge.hidden = !off; badge.textContent = off;
+  if (currentTab !== 'farm') return;
+  const byAlgo = {};  // แรงขุดต่าง algo บวกกันไม่ได้ → รวมแยกตาม algo
+  mining.forEach(r => { const k = r.algo || '?'; byAlgo[k] = (byAlgo[k] || 0) + r.hashrate; });
+  $('#fmTotal').textContent = rows.length;
+  $('#fmGpus').textContent = `${on.reduce((a, r) => a + (r.gpus || 0), 0)} GPU ที่ออนไลน์`;
+  $('#fmMining').textContent = mining.length;
+  $('#fmHash').textContent = Object.entries(byAlgo).map(([a, h]) => `${fmtHash(h)} ${a}`).join(' · ') || '—';
+  $('#fmStopped').textContent = on.length - mining.length;
+  $('#fmOffline').textContent = off;
+  $('#fmPower').textContent = `ไฟรวม ${Math.round(on.reduce((a, r) => a + (r.power || 0), 0))} W`;
+  $('#fmInfo').textContent = f.listening ? `ฟังอยู่ที่พอร์ต ${f.port}` : (f.error || 'ยังไม่ได้เปิดการฟัง');
+  $('#farmRows').innerHTML = rows.map(r => {
+    const [cls, label] = !r.online ? ['off', 'ออฟไลน์'] : (FARM_STATE[r.state] || ['off', r.state || '—']);
+    const url = r.self ? '' : `http://${r.ip}:${r.port}/`;
+    const name = esc(r.worker || r.ip || '—');
+    const seen = r.self ? 'เครื่องนี้' : r.online ? `${Math.round(r.age)} วิ` : `${fmtDur(r.age)} ที่แล้ว`;
+    return `<tr class="${r.online ? '' : 'offline'}">
+      <td class="wk">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
+      <td class="st"><span class="badge ${cls}">${label}</span></td>
+      <td class="r hr" data-l="Hashrate">${r.running && r.online ? fmtHash(r.hashrate) : '—'}</td>
+      <td data-l="เหรียญ">${esc([r.coin, r.algo].filter(Boolean).join(' · ') || '—')}</td>
+      <td class="r" data-l="GPU">${r.gpus ?? '—'}</td>
+      <td class="r ${tclass(r.max_temp)}" data-l="Temp สูงสุด">${r.max_temp == null ? '—' : n0(r.max_temp) + '°'}</td>
+      <td class="r" data-l="Power">${n0(r.power)} W</td>
+      <td class="r" data-l="Shares">${r.accepted ?? 0} / ${r.rejected ?? 0}</td>
+      <td class="r" data-l="ขุดมา">${r.running && r.online ? fmtDur(r.mining_for) : '—'}</td>
+      <td class="r muted" data-l="ล่าสุด">${seen}</td></tr>`;
+  }).join('') || '<tr><td colspan="10" class="muted">ยังไม่พบเครื่องอื่น</td></tr>';
+}
+
 setInterval(refresh, 3000);
+setInterval(loadFarm, 5000);
 setInterval(() => { if (currentTab === 'overview') drawChart(); }, 15000);
 setInterval(() => { if (currentTab === 'log') loadLog(); }, 2000);
 addEventListener('resize', drawChart);

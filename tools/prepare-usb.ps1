@@ -21,10 +21,12 @@ function Write-Utf8($path, $text) { [IO.File]::WriteAllText($path, $text.Replace
 
 $rig = Read-Conf (Join-Path $hive "rig.conf")
 $old = Read-Conf (Join-Path $dst "hive-config\rig.conf")
-$def = if ($old.WORKER_NAME -and $old.WORKER_NAME -ne "rig01") { $old.WORKER_NAME } else { "rig-usb-01" }
-Write-Host "ชื่อ worker บนเครื่อง Windows นี้คือ '$($rig.WORKER_NAME)' — เครื่องขุดใหม่ควรใช้ชื่ออื่น (pool จะแยกสถิติให้)"
-$w = Read-Host "ชื่อ worker ของเครื่องขุดนี้ [Enter = $def]"
+$def = if ($old.WORKER_NAME -and $old.WORKER_NAME -ne "rig01") { $old.WORKER_NAME } else { "" }
+Write-Host "ชื่อ worker บนเครื่อง Windows นี้คือ '$($rig.WORKER_NAME)' — แต่ละเครื่องขุดต้องใช้ชื่อไม่ซ้ำกัน (pool / แท็บฟาร์มจะแยกให้)"
+$hint = if ($def) { $def } else { "ตั้งอัตโนมัติจากเลขการ์ดแลน เช่น rig-3fa2" }
+$w = Read-Host "ชื่อ worker ของเครื่องขุดนี้ เช่น rig02 [Enter = $hint]"
 if (-not $w) { $w = $def }
+$w = ($w -replace '[^A-Za-z0-9_-]', '')
 $tz = if ($rig.TIMEZONE) { $rig.TIMEZONE } else { "Asia/Bangkok" }
 # rig.conf ใหม่: ไม่คัดลอก RIG_PASSWD / FARM ของ HiveOS (ไม่ได้ใช้ และเป็นข้อมูลลับ)
 Write-Utf8 (Join-Path $dst "hive-config\rig.conf") @"
