@@ -19,6 +19,7 @@ from pathlib import Path
 from .plat import EXE, LOGS, MINERS, NO_WINDOW, WINDOWS
 
 API_PORT = 21550
+ANSI_RE = __import__("re").compile(r"\[[0-9;?]*[A-Za-z]")
 UA = {"User-Agent": "rig-dashboard"}
 
 
@@ -273,7 +274,8 @@ class Miner:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log_path, "a", encoding="utf-8", errors="replace") as f:
             for raw in iter(proc.stdout.readline, b""):
-                line = raw.decode("utf-8", errors="replace").rstrip()
+                # ตัดรหัสสี ANSI ของ SRBMiner (เดิมติดมาในหน้า log / ข้อความเหตุการณ์เป็น "[1;37m...")
+                line = ANSI_RE.sub("", raw.decode("utf-8", errors="replace")).rstrip()
                 if not line:
                     continue
                 stamp = time.strftime("%H:%M:%S")
