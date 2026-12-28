@@ -71,6 +71,9 @@ jobs:
           sudo mkdir -p /mnt/rc && sudo mount -o ro ${L}p1 /mnt/rc
           ls -la /mnt/rc /mnt/rc/logs
           sudo cp /mnt/rc/logs/diag.txt out/test-uefi/diag.txt
+          echo "--- boot-stage.env (GRUB เขียน · Linux ล้าง) ---"; grub-editenv /mnt/rc/boot-stage.env list | tee out/test-uefi/boot-stage.txt
+          echo "--- boot-history.txt ---"; cat /mnt/rc/logs/boot-history.txt
+          grep -q "rig_grub=cleared-by-linux" out/test-uefi/boot-stage.txt && grep -q "rig_linux=" out/test-uefi/boot-stage.txt
           sudo umount /mnt/rc; sudo losetup -d $L
           sudo chown $USER out/test-uefi/diag.txt
           head -n 40 out/test-uefi/diag.txt

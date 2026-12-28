@@ -172,8 +172,9 @@ GIMG=vmlinuz-$KGA
 GINI=initrd.img-$KGA
 in_chroot update-initramfs -u -k all
 ls -la "$R/boot"
-# ค่าบูตแบบ HiveOS 261130 (kernel 6.18 + r8169 ใช้ได้บน BTC79X5) · ห้ามใส่ pcie_aspm=off: r8169 ปิด ASPM ให้ Realtek รุ่นเก่าไม่ได้ → การ์ดแลน RTL8105e ไม่ขึ้นลิงก์
-CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 text consoleblank=0 intel_pstate=disable pci=noaer iommu=soft usbcore.autosuspend=-1 mitigations=off fsck.repair=yes console=ttyS0,115200 console=tty0"
+# ค่าบูตเดียวกับรุ่นที่บูตได้จริงบน BTC79X5 (28/12) ตัดแค่ pcie_aspm=off: ทำให้ r8169 ปิด ASPM ให้ RTL8105e ไม่ได้
+# (รุ่นที่ลองค่าแบบ HiveOS ทั้งชุด — pci=noaer iommu=soft ... — ไม่บูตเลยบนเครื่องเดียวกัน)
+CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 consoleblank=0 fsck.repair=yes console=ttyS0,115200 console=tty0"
 mkdir -p "$R/boot/grub"
 cat > "$R/boot/grub/grub.cfg" <<EOF
 set timeout=3
@@ -181,9 +182,13 @@ insmod part_msdos
 insmod ext2
 search --no-floppy --fs-uuid --set=root $ROOT_UUID
 set prefix=(\$root)/boot/grub
+# ป้ายว่า GRUB มาถึงแล้ว → เขียนลงไดรฟ์ RIGCONF (อ่านจาก Windows ได้) · Linux ล้างป้ายเมื่อบูตสำเร็จ
+# เครื่องไม่มีจอ: ถ้าบูตไม่ขึ้น ป้ายนี้บอกได้ว่าค้างที่ BIOS (ไม่มีป้าย) หรือ kernel (มีป้ายแต่ Linux ไม่ได้ล้าง)
+search --no-floppy --fs-uuid --set=rigconf $CONF_UUID
+if [ -n "\$rigconf" ] ; then set rig_grub=reached ; save_env -f (\$rigconf)/boot-stage.env rig_grub ; fi
 # rig-netfix เลือก kernel ให้: next_entry = ลองครั้งเดียว · saved_entry = ใช้ตลอด (เครื่องไม่มีจอ เลือกเมนูเองไม่ได้)
 load_env
-set default=hwe
+set default=0
 if [ "\${saved_entry}" ] ; then set default="\${saved_entry}" ; fi
 if [ "\${next_entry}" ] ; then set default="\${next_entry}" ; set next_entry= ; save_env next_entry ; fi
 if loadfont unicode ; then set gfxmode=auto ; insmod all_video ; terminal_output gfxterm ; fi
@@ -201,6 +206,7 @@ menuentry "Rig USB - safe graphics (nomodeset)" --id safe {
 }
 EOF
 in_chroot grub-editenv /boot/grub/grubenv create
+in_chroot grub-editenv /rigconf/boot-stage.env create   # GRUB เขียนทับในที่เดิมได้ (ต้องมีไฟล์ 1 KB ก่อน)
 in_chroot grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
 in_chroot grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
   --removable --no-nvram --uefi-secure-boot

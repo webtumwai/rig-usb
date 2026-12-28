@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from . import hiveconf
@@ -231,11 +232,30 @@ def setup_system(ssh_password: str) -> None:
                        capture_output=True)
 
 
+def mark_boot() -> None:
+    """ทุกบูต: จดลง logs/boot-history.txt และล้างป้ายของ GRUB ใน boot-stage.env (บอกว่า Linux มาถึงแล้ว)"""
+    import platform
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        logs = RIGCONF / "logs"
+        logs.mkdir(exist_ok=True)
+        with open(logs / "boot-history.txt", "a", encoding="utf-8") as f:
+            f.write(f"{stamp} linux {platform.release()} up\n")
+    except OSError as e:
+        log(f"จดประวัติบูตไม่ได้: {e}")
+    env = RIGCONF / "boot-stage.env"
+    if env.exists():
+        subprocess.run(["grub-editenv", str(env), "set", f"rig_linux={stamp}", "rig_grub=cleared-by-linux"],
+                       check=False, capture_output=True)
+    _sync()
+
+
 def main() -> None:
     if not RIGCONF.is_dir():
         log(f"ไม่พบ {RIGCONF} — ใช้ค่าในเครื่อง")
         RIGCONF.mkdir(parents=True, exist_ok=True)
     ensure_defaults()
+    mark_boot()
     ensure_worker_name()
     info = setup_settings()
     ssh = info.pop("ssh")

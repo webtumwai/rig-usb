@@ -17,6 +17,9 @@ function Finish($ok, $msg) {
   exit ([int](-not $ok))
 }
 
+# ข้อผิดพลาดใดๆ ที่ไม่คาดไว้ → บันทึกผลเสมอ (เดิมสคริปต์ตายเงียบ ไม่มี flash-result.json)
+trap { Finish $false "ผิดพลาด: $($_.Exception.Message) (บรรทัด $($_.InvocationInfo.ScriptLineNumber))" }
+
 try {
   $req = Get-Content $ReqFile -Raw -Encoding UTF8 | ConvertFrom-Json
 } catch { $req = $null; Finish $false "อ่าน flash-request.json ไม่ได้: $($_.Exception.Message)" }
@@ -67,14 +70,14 @@ Get-ChildItem "$($conf.DriveLetter):\" -Force | Where-Object Name -ne "System Vo
 Say "สำรองค่าตั้งไว้ที่ $bak"
 
 # ---------- เขียน ----------
-Set-Disk -Number $d.Number -IsReadOnly $false -ErrorAction SilentlyContinue
-Set-Disk -Number $d.Number -IsOffline $true
-Say "ตั้งดิสก์เป็น offline แล้ว เริ่มเขียน"
+# แฟลชไดร์ฟ (removable) ตั้ง offline ไม่ได้ → flash_write.py ล็อก+ปลดทุกไดรฟ์ของแฟลชไว้ระหว่างเขียนแทน
+$letters = (Get-Partition -DiskNumber $d.Number | Where-Object DriveLetter | ForEach-Object { $_.DriveLetter }) -join ""
+Say "เริ่มเขียน (ล็อกไดรฟ์ $letters ระหว่างเขียน)"
 $ErrorActionPreference = "Continue"
-& $Python -I (Join-Path $PSScriptRoot "flash_write.py") $d.Number $img $Progress 2>&1 | ForEach-Object { Say "$_" }
+& $Python -I (Join-Path $PSScriptRoot "flash_write.py") $d.Number $img $Progress $letters 2>&1 | ForEach-Object { Say "$_" }
 $code = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
-Set-Disk -Number $d.Number -IsOffline $false
+Start-Sleep 3
 Update-HostStorageCache
 if ($code -ne 0) { Finish $false "เขียนแฟลชไม่สำเร็จ (python exit $code) — ค่าตั้งเดิมอยู่ที่ $bak" }
 
