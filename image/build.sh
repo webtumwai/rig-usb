@@ -172,9 +172,13 @@ GIMG=vmlinuz-$KGA
 GINI=initrd.img-$KGA
 in_chroot update-initramfs -u -k all
 ls -la "$R/boot"
-# ค่าบูตเดียวกับรุ่นที่บูตได้จริงบน BTC79X5 (28/12) ตัดแค่ pcie_aspm=off: ทำให้ r8169 ปิด ASPM ให้ RTL8105e ไม่ได้
-# (รุ่นที่ลองค่าแบบ HiveOS ทั้งชุด — pci=noaer iommu=soft ... — ไม่บูตเลยบนเครื่องเดียวกัน)
-CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 consoleblank=0 fsck.repair=yes console=ttyS0,115200 console=tty0"
+# ค่าบูต (28/12 เทียบ HiveOS "Ergo2" บอร์ด X79 + RTL8105e เดียวกันทาง SSH):
+#  r8169/PHY RTL8208 ตัวเดียวกัน แต่ PHY ใช้ irq=MAC → ลิงก์ขึ้นได้ต่อเมื่อ interrupt ของการ์ดแลนมาถึง
+#  Ubuntu เปิด Intel IOMMU (VT-d) เป็นค่าเริ่มต้น → บน X79 รุ่นนี้ interrupt ไม่มา ลิงก์ค้าง Down
+#  HiveOS ใส่ iommu=soft pci=noaer → ใช้ได้ · ห้ามใส่ pcie_aspm=off
+CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 consoleblank=0 iommu=soft pci=noaer fsck.repair=yes console=ttyS0,115200 console=tty0"
+# ค่าบูตที่พิสูจน์แล้วว่าบูตขึ้นบน BTC79X5 (ใช้เมื่อรอบก่อนค้างก่อนถึง Linux)
+PLAIN="root=UUID=$ROOT_UUID ro quiet loglevel=3 consoleblank=0 fsck.repair=yes console=ttyS0,115200 console=tty0"
 mkdir -p "$R/boot/grub"
 cat > "$R/boot/grub/grub.cfg" <<EOF
 set timeout=3
@@ -182,15 +186,22 @@ insmod part_gpt
 insmod ext2
 search --no-floppy --fs-uuid --set=root $ROOT_UUID
 set prefix=(\$root)/boot/grub
-# ป้ายว่า GRUB มาถึงแล้ว → เขียนลงไดรฟ์ RIGCONF (อ่านจาก Windows ได้) · Linux ล้างป้ายเมื่อบูตสำเร็จ
-# เครื่องไม่มีจอ: ถ้าบูตไม่ขึ้น ป้ายนี้บอกได้ว่าค้างที่ BIOS (ไม่มีป้าย) หรือ kernel (มีป้ายแต่ Linux ไม่ได้ล้าง)
+# ป้ายบอกขั้นการบูตบนไดรฟ์ RIGCONF (อ่านจาก Windows ได้): GRUB ตั้ง rig_grub=reached · Linux ล้างเมื่อบูตสำเร็จ
+# รอบก่อนยังเป็น reached = ค้างก่อนถึง Linux → รอบนี้ใช้ค่าบูตแบบเดิมที่บูตได้แน่ (plain) · แค่ปิดเปิดเครื่องใหม่
 search --no-floppy --fs-uuid --set=rigconf $CONF_UUID
-if [ -n "\$rigconf" ] ; then set rig_grub=reached ; save_env -f (\$rigconf)/boot-stage.env rig_grub ; fi
+set rig_safe=
+if [ -n "\$rigconf" ] ; then
+  load_env -f (\$rigconf)/boot-stage.env rig_grub
+  if [ "\$rig_grub" = "reached" ] ; then set rig_safe=1 ; fi
+  set rig_grub=reached
+  save_env -f (\$rigconf)/boot-stage.env rig_grub
+fi
 # rig-netfix เลือก kernel ให้: next_entry = ลองครั้งเดียว · saved_entry = ใช้ตลอด (เครื่องไม่มีจอ เลือกเมนูเองไม่ได้)
 load_env
 set default=0
 if [ "\${saved_entry}" ] ; then set default="\${saved_entry}" ; fi
 if [ "\${next_entry}" ] ; then set default="\${next_entry}" ; set next_entry= ; save_env next_entry ; fi
+if [ "\$rig_safe" = "1" ] ; then set default=plain ; fi
 if loadfont unicode ; then set gfxmode=auto ; insmod all_video ; terminal_output gfxterm ; fi
 menuentry "Rig USB - mine (kernel $KVER)" --id hwe {
   linux /boot/$KIMG $CMDLINE
@@ -200,8 +211,12 @@ menuentry "Rig USB - older kernel $KGA (old LAN chips)" --id ga {
   linux /boot/$GIMG $CMDLINE
   initrd /boot/$GINI
 }
+menuentry "Rig USB - plain boot options (last boot hung)" --id plain {
+  linux /boot/$KIMG $PLAIN
+  initrd /boot/$KINI
+}
 menuentry "Rig USB - safe graphics (nomodeset)" --id safe {
-  linux /boot/$KIMG $CMDLINE nomodeset
+  linux /boot/$KIMG $PLAIN nomodeset
   initrd /boot/$KINI
 }
 EOF

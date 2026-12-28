@@ -774,8 +774,23 @@ class State:
         fs = self.active_fs()
         # miner ปิดตัวเอง
         crashed = was_running and self.miner.proc is not None and not self.miner.running
+        now = time.time()
         if crashed and fs and s.get("wd_restart_on_crash") and not self.critical_stop:
-            self.event("warn", "Watchdog: miner ปิดตัวเอง — กำลังเริ่มใหม่")
+            # 28/12: บน rig ที่ยังไม่มีเน็ต miner ปิดตัวทุก 3 วิ → เปิดใหม่ถี่จน log ท่วม
+            # → นัดเปิดใหม่แบบเว้นระยะทวีคูณ 5 วิ → สูงสุด 5 นาที (ทำงานนานเกิน 5 นาทีแล้วปิด = เริ่มนับใหม่)
+            ran = now - (self.miner.started_at or now)
+            self.crash_streak = 1 if ran > 300 else getattr(self, "crash_streak", 0) + 1
+            wait = min(300, 5 * 2 ** (self.crash_streak - 1))
+            self.crash_next = now + wait
+            tail = " | ".join(l.split("] ", 1)[-1] for l in self.miner.tail(3))[-300:]
+            self.event("warn", f"Watchdog: miner ปิดตัวเอง (ครั้งที่ {self.crash_streak}) — เริ่มใหม่ใน {wait} วินาที"
+                       + (f" · ล่าสุด: {tail}" if tail else ""))
+            return
+        due = getattr(self, "crash_next", 0)
+        if due and now >= due and not self.miner.running:
+            self.crash_next = 0
+            if not fs or not s.get("wd_restart_on_crash") or self.critical_stop or not self.mine_wanted:
+                return
             try:
                 ids, any_gpu = self.mining_targets()
                 if any_gpu:

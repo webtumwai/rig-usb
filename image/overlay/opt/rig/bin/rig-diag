@@ -26,6 +26,7 @@ sec() { echo; echo "===== $* ====="; }
   sec "gpus";              lspci -nn 2>/dev/null | grep -iE "vga|3d controller"; nvidia-smi -L 2>&1 | head -n 20
   sec "services";          systemctl --failed --no-pager 2>&1; systemctl is-active rig-setup rig-dashboard systemd-networkd 2>&1
   sec "errors this boot";  journalctl -b -p err --no-pager 2>&1 | tail -n 60
+  sec "miner log (last 60 lines)"; tail -n 60 /run/rig/logs/miner.log 2>/dev/null || echo "(no miner log)"
   sec "dashboard log";     journalctl -b -u rig-dashboard --no-pager 2>&1 | tail -n 40
 } > "$OUT/diag.txt" 2>&1
 sync
