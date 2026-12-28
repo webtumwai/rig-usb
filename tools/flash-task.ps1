@@ -75,8 +75,12 @@ Say "สำรองค่าตั้งไว้ที่ $bak"
 
 # ---------- เขียน ----------
 # แฟลชไดร์ฟ (removable) ตั้ง offline ไม่ได้ → flash_write.py ล็อก+ปลดทุกไดรฟ์ของแฟลชไว้ระหว่างเขียนแทน
-$letters = (Get-Partition -DiskNumber $d.Number | Where-Object DriveLetter | ForEach-Object { $_.DriveLetter }) -join ""
-Say "เริ่มเขียน (ล็อกไดรฟ์ $letters ระหว่างเขียน)"
+# ทุก volume ของแฟลช: มีอักษร → ใช้อักษร · ไม่มี (ESP ของ GPT ที่ Windows เมานต์เงียบๆ) → ใช้ path \\?\Volume{guid}\
+$vols = @(Get-Partition -DiskNumber $d.Number | ForEach-Object {
+  if ($_.DriveLetter) { "$($_.DriveLetter)" } else { $_.AccessPaths | Where-Object { $_ -like '\\?\Volume*' } | Select-Object -First 1 }
+} | Where-Object { $_ })
+$letters = $vols -join ";"
+Say "เริ่มเขียน (ล็อก $($vols.Count) volume ระหว่างเขียน: $letters)"
 $ErrorActionPreference = "Continue"
 & $Python -I (Join-Path $PSScriptRoot "flash_write.py") $d.Number $img $Progress $letters 2>&1 | ForEach-Object { Say "$_" }
 $code = $LASTEXITCODE

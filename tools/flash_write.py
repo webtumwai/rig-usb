@@ -25,11 +25,14 @@ k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID
                                 wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
 
 
-def lock_volume(letter: str):
-    """เปิด \\\\.\\E: แล้ว lock + dismount · คืน handle (ต้องเปิดค้างไว้จนเขียนเสร็จ)"""
-    h = k32.CreateFileW(rf"\\.\{letter}:", 0xC0000000, 0x3, None, 3, 0, None)  # GENERIC_RW, SHARE_RW, OPEN_EXISTING
+def lock_volume(vol: str):
+    """vol = อักษรไดรฟ์ (E) หรือ path ของ volume ที่ไม่มีอักษร (\\?\Volume{guid}\)
+    เปิดแล้ว lock + dismount · คืน handle (ต้องเปิดค้างไว้จนเขียนเสร็จ)"""
+    path = rf"\\.\{vol}:" if len(vol) == 1 else vol.rstrip("\\")
+    h = k32.CreateFileW(path, 0xC0000000, 0x3, None, 3, 0, None)  # GENERIC_RW, SHARE_RW, OPEN_EXISTING
     if h in (None, wintypes.HANDLE(-1).value):
-        raise SystemExit(f"open volume {letter}: failed ({ctypes.get_last_error()})")
+        print(f"skip volume {vol}: open failed ({ctypes.get_last_error()})", flush=True)
+        return None
     n = wintypes.DWORD()
     for code, what in ((FSCTL_LOCK_VOLUME, "lock"), (FSCTL_DISMOUNT_VOLUME, "dismount")):
         ok = False
@@ -39,19 +42,20 @@ def lock_volume(letter: str):
                 break
             time.sleep(0.5)
         if not ok:
-            raise SystemExit(f"{what} volume {letter}: failed ({ctypes.get_last_error()}) — ปิดหน้าต่างที่เปิดไดรฟ์ {letter}: อยู่")
-    print(f"locked + dismounted {letter}:", flush=True)
+            raise SystemExit(f"{what} volume {vol}: failed ({ctypes.get_last_error()}) — ปิดหน้าต่างที่เปิดไดรฟ์นี้อยู่")
+    print(f"locked + dismounted {vol}", flush=True)
     return h
 
 
 def main():
     disk, image, progress = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-    letters = sys.argv[4] if len(sys.argv) > 4 else ""
+    vols = [v for v in (sys.argv[4] if len(sys.argv) > 4 else "").split(";") if v]
     size = os.path.getsize(image)
     if size % 512:
         raise SystemExit("image size is not a multiple of 512")
     dev = rf"\\.\PhysicalDrive{disk}"
-    held = [lock_volume(c) for c in letters if c.isalpha()]
+    # ล็อกทุก volume ของแฟลช รวมตัวที่ไม่มีอักษรไดรฟ์ (ESP ของ GPT: Windows เมานต์ไว้เงียบๆ → เขียนทับแล้วโดนตัด 28/12)
+    held = [h for h in (lock_volume(v) for v in vols) if h]
     t0 = time.time()
 
     def report(phase, done):
@@ -61,21 +65,38 @@ def main():
                   open(progress, "w"))
 
     samples = {}
-    with open(image, "rb") as src, open(dev, "r+b", buffering=0) as dst:
-        done, i = 0, 0
+    dst = open(dev, "r+b", buffering=0)
+    with open(image, "rb") as src:
+        done, i, retries = 0, 0, 0
         while True:
             buf = src.read(CHUNK)
             if not buf:
                 break
             if len(buf) % 512:
                 buf += b"\0" * (512 - len(buf) % 512)
-            dst.write(buf)
+            while True:
+                try:
+                    dst.seek(done)
+                    dst.write(buf)
+                    break
+                except OSError as e:  # USB สะดุด / Windows ตัด handle → เปิดใหม่แล้วเขียนต่อจากจุดเดิม
+                    retries += 1
+                    print(f"write error at {done} ({e}) — reopen + retry {retries}/5", flush=True)
+                    if retries > 5:
+                        raise
+                    try:
+                        dst.close()
+                    except OSError:
+                        pass
+                    time.sleep(3)
+                    dst = open(dev, "r+b", buffering=0)
             if done < 64 * 1024 * 1024 or i % 32 == 0:
                 samples[done] = hashlib.sha256(buf).hexdigest()
             done += len(buf)
             i += 1
             if i % 8 == 0:
                 report("writing", done)
+    with dst:
         os.fsync(dst.fileno())
         report("verifying", done)
         bad = 0
