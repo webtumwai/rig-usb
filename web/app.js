@@ -5,10 +5,23 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 
 let state = null, fsList = { items: [], active: null }, currentTab = 'overview';
 
-async function api(path, body) {
+// เปิดผ่านเครื่องแม่ (/rig/<id>/) → ROOT = หน้าเครื่องแม่ · ทุกคำขอเป็น path สัมพัทธ์ เครื่องแม่ส่ง /api/ ต่อไปเครื่องลูกให้
+const RIG_VIEW = location.pathname.match(/^(.*\/)rig\/([0-9a-f]+)\//);
+const ROOT = RIG_VIEW ? RIG_VIEW[1] : location.pathname.replace(/[^/]*$/, '');
+async function api(path, body, retried) {
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hive': '1' }, body: JSON.stringify(body) };
-  const r = await fetch(path, opt);
+  const r = await fetch(path.replace(/^\//, ''), opt);
   const j = await r.json().catch(() => ({}));
+  if (j.farm_auth && !retried) {  // เครื่องแม่ยังไม่รู้รหัสของเครื่องลูกนี้ → ถามครั้งเดียวแล้วจำไว้
+    const pw = prompt(`${j.error}
+(รหัสผ่านเว็บที่ตั้งไว้ใน dashboard.conf ของเครื่อง ${j.rig})`);
+    if (pw) {
+      const s = await fetch(ROOT + 'api/farm/secret', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hive': '1' },
+        body: JSON.stringify({ id: j.farm_auth, password: pw }) }).then(x => x.json()).catch(() => ({}));
+      if (s.ok) return api(path, body, true);
+      toast(s.error || 'จำรหัสไม่สำเร็จ', true);
+    }
+  }
   if (!r.ok || j.ok === false) throw new Error(j.error || r.statusText);
   return j;
 }
@@ -73,7 +86,7 @@ function render() {
   }
   const ips = (s.rig.ips || []).map(ip => `${ip}:${location.port || 80}`);
   $('#rigName').textContent = s.rig.worker;
-  $('#rigIds').textContent = [s.rig.farm_id && `Farm ${s.rig.farm_id}`, s.rig.rig_id && `Rig ${s.rig.rig_id}`, s.rig.hostname !== s.rig.worker && s.rig.hostname, !win && ips.length && `เปิดจากเครื่องอื่น: ${ips.join(', ')}`, s.rig.oc_ready ? 'OC พร้อม' : 'OC ไม่พร้อม'].filter(Boolean).join(' · ');
+  $('#rigIds').textContent = [s.rig.farm_id && `Farm ${s.rig.farm_id}`, s.rig.rig_id && `Rig ${s.rig.rig_id}`, s.rig.hostname !== s.rig.worker && s.rig.hostname, !win && !RIG_VIEW && ips.length && `เปิดจากเครื่องอื่น: ${ips.join(', ')}`, s.rig.oc_ready ? 'OC พร้อม' : 'OC ไม่พร้อม'].filter(Boolean).join(' · ');
   const on = s.miner.running;
   const waiting = !on && s.miner.wanted && s.miner.role_stopped;  // พักขุดเพราะ AI ใช้การ์ด
   const badge = $('#minerBadge');
@@ -491,6 +504,12 @@ async function loadLog() {
   } catch {}
 }
 
+if (RIG_VIEW) {
+  const bar = document.createElement('div');
+  bar.className = 'rigbar';
+  bar.innerHTML = `กำลังดูเครื่องลูกผ่านเครื่องแม่ · <a href="${ROOT}#farm">← กลับไปฟาร์ม</a>`;
+  document.body.prepend(bar);
+}
 refresh().then(() => { const t = location.hash.slice(1); if (t) $(`#tabs button[data-tab="${CSS.escape(t)}"]`)?.click(); }); drawChart();
 // ---------- ฟาร์ม ----------
 const FARM_STATE = { mining: ['on', 'กำลังขุด'], stopped: ['off', 'หยุด'], hot: ['off', 'ร้อนเกิน · หยุด'],
@@ -514,11 +533,11 @@ async function loadFarm() {
   $('#fmInfo').textContent = f.listening ? `ฟังอยู่ที่พอร์ต ${f.port}` : (f.error || 'ยังไม่ได้เปิดการฟัง');
   $('#farmRows').innerHTML = rows.map(r => {
     const [cls, label] = !r.online ? ['off', 'ออฟไลน์'] : (FARM_STATE[r.state] || ['off', r.state || '—']);
-    const url = r.self ? '' : `http://${r.ip}:${r.port}/`;
+    const url = r.self ? '' : `${ROOT}rig/${r.id}/`;  // เปิดผ่านเครื่องแม่: ใช้ได้ทั้งในบ้านและทาง Tailscale
     const name = esc(r.worker || r.ip || '—');
     const seen = r.self ? 'เครื่องนี้' : r.online ? `${Math.round(r.age)} วิ` : `${fmtDur(r.age)} ที่แล้ว`;
     return `<tr class="${r.online ? '' : 'offline'}">
-      <td class="wk">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
+      <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
       <td class="st"><span class="badge ${cls}">${label}</span></td>
       <td class="r hr" data-l="Hashrate">${r.running && r.online ? fmtHash(r.hashrate) : '—'}</td>
       <td data-l="เหรียญ">${esc([r.coin, r.algo].filter(Boolean).join(' · ') || '—')}</td>

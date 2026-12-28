@@ -971,10 +971,104 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("body ใหญ่เกินไป")
         return json.loads(self.rfile.read(n) or b"{}")
 
+    # ---------- เครื่องแม่เปิดหน้าเครื่องลูกให้ (/rig/<farm id>/...) ----------
+    # หน้าเว็บ (index/app.js/style.css) เสิร์ฟจากเครื่องนี้ · เฉพาะ /api/ ส่งต่อไปเครื่องลูกในวง LAN พร้อมรหัสที่จำไว้
+    # → ผู้ใช้เข้าเครื่องแม่ทาง Tailscale ครั้งเดียวก็ดู/คุมทุก rig ได้ ไม่ต้องใส่รหัสทีละเครื่อง
+    RIG_RE = __import__("re").compile(r"^/rig/([0-9a-f]{6,32})(/.*)?$")
+
+    def _rig_proxy(self, method: str) -> bool:
+        """คืน True ถ้าจัดการคำขอนี้แล้ว (เป็นเส้นทาง /rig/...)"""
+        path = urlparse(self.path).path
+        m = self.RIG_RE.match(path)
+        if not m:
+            return False
+        rid, rest = m.group(1), m.group(2)
+        farm = getattr(STATE, "farm", None)
+        if farm and rid == farm.id:  # ตัวเอง → หน้าหลัก
+            self._send(302, b"", "text/plain", {"Location": "/"})
+            return True
+        if rest is None:
+            self._send(302, b"", "text/plain", {"Location": f"/rig/{rid}/"})
+            return True
+        if rest in ("/", "/index.html", "/app.js", "/style.css"):
+            if method != "GET":
+                self._json({"error": "bad request"}, 400)
+                return True
+            f = WEB / ("index.html" if rest == "/" else rest.lstrip("/"))
+            ctype = (mimetypes.guess_type(str(f))[0] or "text/plain") + "; charset=utf-8"
+            self._send(200, f.read_bytes(), ctype)
+            return True
+        if not rest.startswith("/api/") or rest.startswith("/api/farm/secret"):
+            self._send(404, b"not found", "text/plain")
+            return True
+        peer = (farm.peers.get(rid) if farm else None)
+        if not peer or time.time() - peer["seen"] > 120:
+            self._json({"error": "เครื่องนี้ออฟไลน์ หรือยังไม่เห็นในวง LAN"}, 502)
+            return True
+        pw = (STATE.settings.get("farm_secrets") or {}).get(rid)
+        name = peer.get("worker") or peer["ip"]
+        if not pw:
+            self._json({"error": f"ใส่รหัสผ่านเว็บของ {name} ครั้งแรกครั้งเดียว", "farm_auth": rid, "rig": name}, 403)
+            return True
+        import urllib.request
+        q = urlparse(self.path).query
+        url = f"http://{peer['ip']}:{peer['port']}{rest}" + (f"?{q}" if q else "")
+        data = self._body_raw() if method == "POST" else None
+        req = urllib.request.Request(url, data=data, method=method, headers={
+            "Authorization": "Basic " + base64.b64encode(f"rig:{pw}".encode()).decode(),
+            "Content-Type": self.headers.get("Content-Type") or "application/json", "X-Hive": "1"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                body, code, ctype = r.read(), r.status, r.headers.get("Content-Type") or "application/json"
+        except urllib.error.HTTPError as e:
+            body, code, ctype = e.read(), e.code, e.headers.get("Content-Type") or "application/json"
+            if code == 401:  # รหัสที่จำไว้ใช้ไม่ได้แล้ว (เปลี่ยนรหัสที่เครื่องลูก) → ขอใหม่ · ห้ามส่ง 401 ต่อ (เบราว์เซอร์จะเด้งถามรหัส)
+                self._json({"error": f"รหัสผ่านของ {name} เปลี่ยนแล้ว — ใส่ใหม่", "farm_auth": rid, "rig": name}, 403)
+                return True
+        except Exception as e:  # noqa: BLE001
+            self._json({"error": f"ติดต่อ {name} ไม่ได้: {e}"}, 502)
+            return True
+        self._send(code, body, ctype)
+        return True
+
+    def _farm_secret(self):
+        """จำรหัสผ่านเว็บของเครื่องลูก (ตรวจกับเครื่องลูกจริงก่อนจำ) · เก็บใน settings.json ของเครื่องนี้ ไม่ส่งกลับหน้าเว็บ"""
+        import urllib.request
+        try:
+            body = self._body()
+            rid, pw = str(body.get("id") or ""), str(body.get("password") or "")
+            farm = getattr(STATE, "farm", None)
+            peer = farm.peers.get(rid) if farm else None
+            if not peer:
+                raise ValueError("ไม่พบเครื่องนี้ในวง LAN")
+            req = urllib.request.Request(f"http://{peer['ip']}:{peer['port']}/api/state", headers={
+                "Authorization": "Basic " + base64.b64encode(f"rig:{pw}".encode()).decode()})
+            try:
+                urllib.request.urlopen(req, timeout=8).read()
+            except urllib.error.HTTPError as e:
+                raise ValueError("รหัสผ่านไม่ถูกต้อง" if e.code == 401 else f"เครื่องลูกตอบ {e.code}") from e
+            with STATE.lock:
+                secrets = dict(STATE.settings.get("farm_secrets") or {})
+                secrets[rid] = pw
+                STATE.settings["farm_secrets"] = secrets
+                STATE.save_settings()
+            STATE.event("info", f"ฟาร์ม: จำรหัสผ่านของ {peer.get('worker') or peer['ip']} แล้ว — เปิดผ่านเครื่องนี้ได้เลย")
+            return self._json({"ok": True})
+        except Exception as e:  # noqa: BLE001
+            return self._json({"ok": False, "error": str(e)}, 400)
+
+    def _body_raw(self) -> bytes:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 1_000_000:
+            raise ValueError("body ใหญ่เกินไป")
+        return self.rfile.read(n) if n else b"{}"
+
     # ---------- GET ----------
     def do_GET(self):
         if not self._auth_ok():
             return self._deny()
+        if self._rig_proxy("GET"):
+            return
         path = urlparse(self.path).path
         s = STATE
         if path == "/api/state":
@@ -1013,7 +1107,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             return self._json({
                 "rig": hiveconf.public(s.rig()), "oc": s.oc(), "autofan": s.autofan(),
-                "settings": {k: ("***" if k == "web_password" and v else v) for k, v in s.settings.items()},
+                "settings": {k: ("***" if k == "web_password" and v else v) for k, v in s.settings.items()
+                             if k != "farm_secrets"},
                 "miner_cmd": s.miner.cmdline,
             })
         if path == "/api/raw":
@@ -1034,8 +1129,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._deny()
         if self.headers.get("X-Hive") != "1":  # กัน CSRF จากเว็บอื่น
             return self._json({"error": "bad request"}, 400)
+        if self._rig_proxy("POST"):
+            return
         path = urlparse(self.path).path
         s = STATE
+        if path == "/api/farm/secret":
+            return self._farm_secret()
         try:
             body = self._body()
             with s.lock:
