@@ -3,10 +3,11 @@
 #
 #   sudo image/build.sh            → out/rig-usb.img
 #
-# โครงแฟลชไดร์ฟ (MBR แบบเดียวกับ HiveOS — บอร์ดขุดรุ่นเก่า เช่น BTC79X5 บูต GPT จาก USB ไม่ได้):
-#   p1  256 MB   RIGCONF    FAT32 type 0c → เสียบเข้า Windows เห็นไดรฟ์นี้ แก้ค่าตั้งได้ (ต้องเป็นพาร์ทิชันแรก)
-#   p2  200 MB   RIGEFI     FAT32 type ef (UEFI · Secure Boot ผ่าน shim ของ Ubuntu)
-#   p3  ที่เหลือ   rigroot    ext4 (active) ระบบ Ubuntu · GRUB Legacy อยู่ในช่องว่างหลัง MBR · บูตแรกขยายเต็มแฟลช
+# โครงแฟลชไดร์ฟ = ลอกจากแฟลช HiveOS 261130 ที่บูตได้จริงบน BTC79X5 (GPT · MBR ป้องกันไม่มีป้าย active):
+#   p1  256 MB   RIGCONF    FAT32 basic data → Windows เห็นไดรฟ์นี้ "ไดรฟ์เดียว" (HiveOS = HIVE)
+#   p2  1 MB     BIOS boot  GRUB โหมด Legacy (Windows ซ่อน)
+#   p3  256 MB   RIGEFI     ESP FAT32 · UEFI + Secure Boot ผ่าน shim ของ Ubuntu (Windows ซ่อน)
+#   p4  ที่เหลือ   rigroot    ext4 ระบบ Ubuntu (Windows ซ่อน) · บูตแรกขยายเต็มแฟลช
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -34,31 +35,30 @@ rm -f "$IMG"
 
 say "สร้างไฟล์ image ${SIZE_MB} MB + พาร์ทิชัน"
 truncate -s "${SIZE_MB}M" "$IMG"
-sfdisk -q "$IMG" <<'EOF'
-label: dos
-start=1MiB, size=256MiB, type=c
-size=200MiB, type=ef
-type=83, bootable
-EOF
-echo "--- ตารางพาร์ทิชัน (MBR · root ต้องมี * active) ---"; fdisk -l "$IMG" | tail -n 4
+sgdisk -Z "$IMG" >/dev/null
+sgdisk -n1:2048:+256M -t1:0700 -c1:RIGCONF \
+       -n2:0:+1M      -t2:EF02 -c2:BIOS \
+       -n3:0:+256M    -t3:EF00 -c3:RIGEFI \
+       -n4:0:0        -t4:8300 -c4:rigroot "$IMG"
+echo "--- ตารางพาร์ทิชัน (GPT แบบ HiveOS) ---"; sgdisk -p "$IMG" | tail -n 6
 LOOP=$(losetup --show -fP "$IMG")
 udevadm settle || true
-mkfs.vfat -F32 -n RIGEFI  "${LOOP}p2" >/dev/null
+mkfs.vfat -F32 -n RIGEFI  "${LOOP}p3" >/dev/null
 mkfs.vfat -F32 -n RIGCONF "${LOOP}p1" >/dev/null
-mkfs.ext4 -q -L rigroot -m 1 "${LOOP}p3"
-ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p3")
-EFI_UUID=$(blkid -s UUID -o value "${LOOP}p2")
+mkfs.ext4 -q -L rigroot -m 1 "${LOOP}p4"
+ROOT_UUID=$(blkid -s UUID -o value "${LOOP}p4")
+EFI_UUID=$(blkid -s UUID -o value "${LOOP}p3")
 CONF_UUID=$(blkid -s UUID -o value "${LOOP}p1")
 
 mkdir -p "$R"
-mount -o noatime "${LOOP}p3" "$R"
+mount -o noatime "${LOOP}p4" "$R"
 
 say "debootstrap Ubuntu $SUITE"
 debootstrap --arch=amd64 --variant=minbase --components=main,restricted,universe,multiverse \
   --include=systemd-sysv,udev,kmod,ca-certificates,gnupg "$SUITE" "$R" "$MIRROR"
 
 mkdir -p "$R/boot/efi" "$R/rigconf"
-mount "${LOOP}p2" "$R/boot/efi"
+mount "${LOOP}p3" "$R/boot/efi"
 mount -o iocharset=utf8,shortname=mixed "${LOOP}p1" "$R/rigconf"
 for m in dev dev/pts proc sys run; do mount --bind "/$m" "$R/$m"; done
 
@@ -178,7 +178,7 @@ CMDLINE="root=UUID=$ROOT_UUID ro quiet loglevel=3 consoleblank=0 fsck.repair=yes
 mkdir -p "$R/boot/grub"
 cat > "$R/boot/grub/grub.cfg" <<EOF
 set timeout=3
-insmod part_msdos
+insmod part_gpt
 insmod ext2
 search --no-floppy --fs-uuid --set=root $ROOT_UUID
 set prefix=(\$root)/boot/grub
@@ -243,7 +243,7 @@ fstrim -v "$R" || true
 
 for m in boot/efi rigconf dev/pts dev proc sys run; do umount "$R/$m"; done
 umount "$R"
-e2fsck -fy "${LOOP}p3" >/dev/null || true
+e2fsck -fy "${LOOP}p4" >/dev/null || true
 losetup -d "$LOOP"; LOOP=""
 say "เสร็จ: $IMG"
 ls -lsh "$IMG"

@@ -21,7 +21,7 @@ sed -i 's/^WORKER_NAME=.*/WORKER_NAME="ci-rig"/' /mnt/rigconf-test/hive-config/r
 ls -la /mnt/rigconf-test /mnt/rigconf-test/hive-config
 umount /mnt/rigconf-test
 if [ "${4:-}" = ga ]; then   # ทดสอบ kernel สำรอง: ตั้ง saved_entry=ga แบบที่ rig-netfix ทำ
-  mkdir -p /mnt/rigroot-test; mount "${LOOP}p3" /mnt/rigroot-test
+  mkdir -p /mnt/rigroot-test; mount "${LOOP}p4" /mnt/rigroot-test
   grub-editenv /mnt/rigroot-test/boot/grub/grubenv set saved_entry=ga
   grub-editenv /mnt/rigroot-test/boot/grub/grubenv list
   umount /mnt/rigroot-test

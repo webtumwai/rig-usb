@@ -33,15 +33,19 @@ if ($req.action -eq "readhive") {
   if ("$($d.SerialNumber)".Trim() -ne "$($req.serial)".Trim()) { Finish $false "serial ไม่ตรง — ไม่อ่าน" }
   $hive = Get-Partition -DiskNumber $d.Number | Get-Volume -ErrorAction SilentlyContinue | Where-Object FileSystemLabel -eq "HIVE"
   if (-not $hive) { Finish $false "ดิสก์ $($req.disk) ไม่มีพาร์ทิชัน HIVE — ไม่ใช่แฟลช HiveOS" }
-  $p = Get-Partition -DiskNumber $d.Number | Where-Object { $_.GptType -eq "{0fc63daf-8483-4772-8e79-3d69d8477de4}" -or $_.MbrType -eq 131 } | Sort-Object Size -Descending | Select-Object -First 1
-  if (-not $p) { Finish $false "ไม่พบพาร์ทิชัน Linux" }
-  $len = [Math]::Min([int64]$req.bytes, [int64]$p.Size)
-  Say "อ่านพาร์ทิชัน $($p.PartitionNumber) offset $($p.Offset) ยาว $len ไบต์ (อ่านอย่างเดียว)"
+  if ($req.head) {   # ส่วนหัวดิสก์ (MBR + ตาราง GPT) — ดูโครงแบบที่บอร์ดบูตได้
+    $off = 0; $len = [int64]$req.head; $outName = "hive-head.bin"
+  } else {
+    $p = Get-Partition -DiskNumber $d.Number | Where-Object { $_.GptType -eq "{0fc63daf-8483-4772-8e79-3d69d8477de4}" -or $_.MbrType -eq 131 } | Sort-Object Size -Descending | Select-Object -First 1
+    if (-not $p) { Finish $false "ไม่พบพาร์ทิชัน Linux" }
+    $off = $p.Offset; $len = [Math]::Min([int64]$req.bytes, [int64]$p.Size); $outName = "hive-root.img"
+  }
+  Say "อ่าน offset $off ยาว $len ไบต์ → $outName (อ่านอย่างเดียว)"
   $ErrorActionPreference = "Continue"   # stderr ของ python ห้ามทำให้สคริปต์ตายก่อนเขียนผล
-  & $Python -I (Join-Path $PSScriptRoot "read_part.py") $d.Number $p.Offset $len (Join-Path $Out "hive-root.img") 2>&1 | ForEach-Object { Say "$_" }
+  & $Python -I (Join-Path $PSScriptRoot "read_part.py") $d.Number $off $len (Join-Path $Out $outName) 2>&1 | ForEach-Object { Say "$_" }
   $code = $LASTEXITCODE; $ErrorActionPreference = "Stop"
   if ($code -ne 0) { Finish $false "อ่านไม่สำเร็จ" }
-  Finish $true "คัดลอกส่วนต้นของระบบ HiveOS ไว้ที่ out\hive-root.img แล้ว"
+  Finish $true "คัดลอกจากแฟลช HiveOS ไว้ที่ out\$outName แล้ว"
 }
 
 # ---------- ตรวจไฟล์ image ----------
