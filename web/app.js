@@ -545,7 +545,7 @@ async function loadFarm() {
       : r.pair ? '<span class="chip bad">⛔ เป็นของเครื่องแม่อื่น</span>'
       : (farmLib.secrets || []).includes(r.id) ? '<span class="chip ok">🔑 ใช้รหัสที่จำไว้</span>' : '<span class="chip">⏳ รอจับคู่</span>';
     const t = farmTune[r.id];
-    const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button></td>` : '<td class="parent-only"></td>';
+    const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button><button class="btn" data-rename="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="เปลี่ยนชื่อเครื่องนี้ (ชื่อ worker ที่ pool เห็นด้วย)">✏️ ชื่อ</button></td>` : '<td class="parent-only"></td>';
     const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
     return `<tr class="${r.online ? '' : 'offline'}">
       <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}${chip}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
@@ -594,7 +594,7 @@ async function farmParentExtras(rows) {
   }
 }
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-push],[data-ai],[data-learn]'); if (!b) return;
+  const b = e.target.closest('[data-push],[data-ai],[data-learn],[data-rename]'); if (!b) return;
   b.disabled = true;
   try {
     if (b.dataset.push) {
@@ -605,6 +605,17 @@ document.addEventListener('click', async e => {
       const r = await api('/api/farm/ai', { id: b.dataset.ai });
       farmTune[b.dataset.ai] = { running: true, phase: r.from_library ? 'เริ่ม (ใช้ค่าจากคลังฟาร์ม)' : 'เริ่ม (สูตร Auto set)', progress: 0 };
       toast('✨ เริ่มตั้งค่าแล้ว — ดูความคืบหน้าในตาราง');
+    } else if (b.dataset.rename) {
+      const old = b.dataset.name, raw = prompt(`ชื่อใหม่ของเครื่อง ${old}\n(ภาษาอังกฤษ ตัวเลข - _ เช่น rig02 · ห้ามซ้ำกับเครื่องอื่น)`, old);
+      if (!raw || raw.trim() === old) return;
+      const name = raw.trim().replace(/\s+/g, '-').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+      if (!name) return toast('ชื่อใช้ได้แค่ภาษาอังกฤษ ตัวเลข - และ _', true);
+      const dup = [...document.querySelectorAll('[data-rename]')].some(x => x !== b && x.dataset.name.toLowerCase() === name.toLowerCase());
+      if (dup && !confirm(`มีเครื่องชื่อ ${name} อยู่แล้ว — pool จะรวมสถิติเป็นเครื่องเดียว · ใช้ชื่อนี้ต่อ?`)) return;
+      await api(`rig/${b.dataset.rename}/api/settings/save`, { worker: name });
+      const st = await api(`rig/${b.dataset.rename}/api/state`).catch(() => null);
+      if (st?.miner?.running) await api(`rig/${b.dataset.rename}/api/miner/restart`, {}).catch(() => null);
+      toast(`เปลี่ยนชื่อ ${old} → ${name} แล้ว${st?.miner?.running ? ' · เริ่มขุดใหม่ด้วยชื่อใหม่' : ''}`);
     } else if (b.dataset.learn) {
       const r = await api('/api/farm/learn', { id: b.dataset.learn });
       toast(`เก็บค่า OC ของ ${r.models.join(', ')} เข้าคลังแล้ว`); farmLib = null;

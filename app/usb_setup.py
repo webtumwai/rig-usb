@@ -175,6 +175,24 @@ def save_name(name: str) -> None:
     hiveconf.write_conf(HIVE / "rig.conf", {"WORKER_NAME": name})
     hiveconf.write_conf(DASH_CONF, {"RIG_NAME": name})
     _sync()
+    apply_hostname(name)   # เปลี่ยนชื่อเครื่องในวง LAN ทันที ไม่ต้องรอรีบูต
+
+
+def apply_hostname(worker: str) -> str:
+    """ชื่อเครื่อง Linux จากชื่อ worker (ตัวเล็ก a-z 0-9 -) · ใช้ทั้งตอนบูตและตอนเปลี่ยนชื่อจากหน้าเว็บ"""
+    import re
+    name = re.sub(r"[^a-z0-9-]+", "-", (worker or "rig").lower()).strip("-")[:40] or "rig"
+    if os.environ.get("RIG_NO_SYSTEM") == "1":
+        return name
+    try:
+        Path("/etc/hostname").write_text(name + "\n")
+        subprocess.run(["hostname", name], check=False)
+        hosts = Path("/etc/hosts")
+        lines = [l for l in hosts.read_text().splitlines() if not l.startswith("127.0.1.1")]
+        hosts.write_text("\n".join(lines + [f"127.0.1.1 {name}"]) + "\n")
+    except OSError as e:
+        log(f"ตั้งชื่อเครื่องไม่ได้: {e}")
+    return name
 
 
 def ensure_worker_name() -> str:
@@ -207,16 +225,8 @@ def ensure_worker_name() -> str:
 
 def setup_system(ssh_password: str) -> None:
     rig = hiveconf.read_conf(HIVE / "rig.conf")
-    name = re.sub(r"[^a-z0-9-]+", "-", (rig.get("WORKER_NAME") or "rig").lower()).strip("-")[:40] or "rig"
-    try:
-        Path("/etc/hostname").write_text(name + "\n")
-        subprocess.run(["hostname", name], check=False)
-        hosts = Path("/etc/hosts")
-        lines = [l for l in hosts.read_text().splitlines() if not l.startswith("127.0.1.1")]
-        hosts.write_text("\n".join(lines + [f"127.0.1.1 {name}"]) + "\n")
-        log(f"ชื่อเครื่อง: {name}")
-    except OSError as e:
-        log(f"ตั้งชื่อเครื่องไม่ได้: {e}")
+    name = apply_hostname(rig.get("WORKER_NAME") or "rig")
+    log(f"ชื่อเครื่องในวง LAN: {name}")
     tz = (rig.get("TIMEZONE") or "Asia/Bangkok").strip()
     zone = Path("/usr/share/zoneinfo") / tz
     if re.fullmatch(r"[A-Za-z0-9_+\-/]+", tz) and zone.is_file():
