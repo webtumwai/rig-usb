@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 from . import gpu as gpumod
 from . import hiveconf, oc_presets, oc_task
 from . import plat
+from . import farmctl
 from .farm import Farm
 from .plat import USB, WINDOWS
 from .miner import Miner, bus_key, clean_extra, migrate_flight_sheet, version_from_url
@@ -243,6 +244,7 @@ class State:
         self.lock = threading.RLock()
         self.oc_ready = gpumod.is_admin() or oc_task.task_exists()
         self.autotest: dict = {"running": False}
+        self.tune: dict = {"running": False}
         self.mine_wanted = False      # ผู้ใช้สั่งขุดไว้ (ปุ่มเริ่มขุด/autostart) · หยุดเอง = False
         self.role_stopped = False     # ระบบหยุด miner เองเพราะไม่มีการ์ดให้ขุด (AI ใช้อยู่) → ว่างแล้วเริ่มให้เอง
         self.ai_reason = ""
@@ -316,6 +318,80 @@ class State:
                          "result": None, "started": time.time()}
         threading.Thread(target=self._autotest_run, args=(p, {k: vals.get(k, "") for k in OC_KEYS}),
                          daemon=True).start()
+
+    def ai_oc_start(self, profile: dict | None = None) -> None:
+        """✨ AI ตั้งค่า OC ทีละการ์ด: ค่าจากคลังฟาร์ม (ถ้าเครื่องแม่ส่งมา) หรือสูตร Auto set → ทดสอบเสถียร 4 นาที
+        → จูนประหยัดไฟ (ลด Power limit ทีละขั้น) · ไม่ผ่านขั้นไหน = คืนค่าเดิม"""
+        if self.tune.get("running") or self.autotest.get("running"):
+            raise RuntimeError("กำลังจูน/ทดสอบอยู่แล้ว")
+        fs = self.active_fs()
+        if not fs or not self.miner.running:
+            raise RuntimeError("ต้องกำลังขุดอยู่จึงจะตั้งค่าได้")
+        if not self.oc_ready:
+            raise RuntimeError("ยังตั้ง OC ไม่ได้บนเครื่องนี้")
+        coin = (fs.get("coin") or "").upper()
+        if not coin:
+            raise RuntimeError("flight sheet ยังไม่ได้ระบุเหรียญ")
+        if profile:
+            vals, src = {k: str(profile.get(k) or "") for k in OC_KEYS}, "คลังฟาร์ม (การ์ดรุ่นเดียวกันที่จูนแล้ว)"
+        else:
+            sug = self.oc_suggest(coin)
+            vals, src = sug["values"], ("ค่าที่ทดสอบแล้ว" if sug["known"] else "สูตร Auto set ตามรุ่นการ์ด")
+        p = next((x for x in self.oc_profiles if (x.get("coin") or "").upper() == coin), None)
+        if not p:
+            p = {"id": f"ai-{coin.lower()}", "name": f"{coin} (AI)", "coin": coin, **{k: "" for k in OC_KEYS}}
+            self.oc_profiles.append(p)
+            self.save_oc_profiles()
+        self.tune = {"running": True, "phase": f"ใช้ค่าจาก{src}", "progress": 0.02, "log": [f"ค่าเริ่มต้นจาก{src}: {vals}"],
+                     "result": None, "started": time.time(), "mode": "ai"}
+
+        def report(msg, prog):
+            self.tune["log"].append(msg)
+            self.tune.update(phase=msg, progress=round(0.35 + prog * 0.65, 2))
+
+        def run():
+            try:
+                self.autotest = {"running": True, "profile": p["id"], "phase": "เริ่ม", "progress": 0, "log": [],
+                                 "result": None, "started": time.time()}
+                self.tune.update(phase="ทดสอบความเสถียร 4 นาที (แบบ Auto set)…", progress=0.05)
+                self._autotest_run(p, {k: vals.get(k, "") for k in OC_KEYS})
+                if self.autotest.get("result") != "ok":
+                    raise RuntimeError("ทดสอบเสถียรไม่ผ่าน: " + str(self.autotest.get("message")) + " — คืนค่าเดิมแล้ว")
+                self.tune["log"] += self.autotest.get("log", [])
+                res = farmctl.tune_run(self, report)
+                self.tune.update(running=False, result="ok", progress=1, detail=res,
+                                 phase=f"✅ AI ตั้งค่าเสร็จ: Power limit {res['plimit']} W · ไฟลด {res['saved_pct']}% · แรงลด {res['loss_pct']}%")
+            except Exception as e:  # noqa: BLE001
+                self.tune.update(running=False, result="fail", progress=1, phase=f"❌ {e}")
+            self.event("oc", "AI ตั้งค่า OC: " + self.tune["phase"])
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def tune_start(self) -> None:
+        """จูนประหยัดไฟอัตโนมัติ (ลด Power limit ทีละขั้น วัดจริง) · ใช้เวลาราว 10–15 นาที"""
+        if self.tune.get("running") or self.autotest.get("running"):
+            raise RuntimeError("กำลังจูน/ทดสอบอยู่แล้ว")
+        if not self.miner.running:
+            raise RuntimeError("ต้องกำลังขุดอยู่จึงจะจูนได้")
+        if not self.oc_ready:
+            raise RuntimeError("ยังตั้ง OC ไม่ได้บนเครื่องนี้")
+        self.tune = {"running": True, "phase": "เริ่มจูน", "progress": 0, "log": [], "result": None,
+                     "started": time.time()}
+
+        def report(msg, prog):
+            self.tune["log"].append(msg)
+            self.tune.update(phase=msg, progress=round(prog, 2))
+
+        def run():
+            try:
+                res = farmctl.tune_run(self, report)
+                self.tune.update(running=False, result="ok", progress=1, detail=res,
+                                 phase=f"✅ จูนเสร็จ: Power limit {res['plimit']} W · ไฟลด {res['saved_pct']}% · แรงลด {res['loss_pct']}%")
+            except Exception as e:  # noqa: BLE001
+                self.tune.update(running=False, result="fail", progress=1, phase=f"❌ {e}")
+            self.event("oc", "จูนอัตโนมัติ: " + self.tune["phase"])
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _autotest_run(self, p: dict, new: dict):
         st = self.autotest
@@ -854,6 +930,7 @@ class State:
             "accepted": st["accepted"], "rejected": st["rejected"],
             "mining_for": time.time() - mi.started_at if mi.running and mi.started_at else 0,
             "uptime": time.time() - self.boot,
+            "pair": farmctl.fingerprint(self.settings.get("farm_key") or ""),
         }
 
     # ---------- snapshot ----------
@@ -947,6 +1024,8 @@ class Handler(BaseHTTPRequestHandler):
     def _auth_ok(self) -> bool:
         if self._is_local():
             return True
+        if farmctl.key_ok(STATE.settings, self.headers.get("X-Farm-Key", "")):  # เครื่องแม่ที่จับคู่แล้ว
+            return True
         pw = STATE.settings.get("web_password") or ""
         if not pw:
             return False
@@ -1005,18 +1084,22 @@ class Handler(BaseHTTPRequestHandler):
         if not peer or time.time() - peer["seen"] > 120:
             self._json({"error": "เครื่องนี้ออฟไลน์ หรือยังไม่เห็นในวง LAN"}, 502)
             return True
-        pw = (STATE.settings.get("farm_secrets") or {}).get(rid)
+        parent = getattr(STATE, "parent", None)
+        fkey, pw = parent.auth_for(peer) if parent else ("", (STATE.settings.get("farm_secrets") or {}).get(rid))
         name = peer.get("worker") or peer["ip"]
-        if not pw:
+        if not fkey and not pw:
             self._json({"error": f"ใส่รหัสผ่านเว็บของ {name} ครั้งแรกครั้งเดียว", "farm_auth": rid, "rig": name}, 403)
             return True
         import urllib.request
         q = urlparse(self.path).query
         url = f"http://{peer['ip']}:{peer['port']}{rest}" + (f"?{q}" if q else "")
         data = self._body_raw() if method == "POST" else None
-        req = urllib.request.Request(url, data=data, method=method, headers={
-            "Authorization": "Basic " + base64.b64encode(f"rig:{pw}".encode()).decode(),
-            "Content-Type": self.headers.get("Content-Type") or "application/json", "X-Hive": "1"})
+        hdr = {"Content-Type": self.headers.get("Content-Type") or "application/json", "X-Hive": "1"}
+        if fkey:
+            hdr["X-Farm-Key"] = fkey
+        else:
+            hdr["Authorization"] = "Basic " + base64.b64encode(f"rig:{pw}".encode()).decode()
+        req = urllib.request.Request(url, data=data, method=method, headers=hdr)
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
                 body, code, ctype = r.read(), r.status, r.headers.get("Content-Type") or "application/json"
@@ -1030,6 +1113,30 @@ class Handler(BaseHTTPRequestHandler):
             return True
         self._send(code, body, ctype)
         return True
+
+    def _farm_pair(self):
+        """เครื่องลูกรับกุญแจฟาร์มจากเครื่องแม่ "ครั้งเดียว" ตอนยังไม่มีเจ้าของ (ไม่ต้องใช้รหัสผ่าน · เฉพาะวง LAN)
+        มีกุญแจแล้ว = ปฏิเสธเสมอ (เปลี่ยนเจ้าของ: ลบ FARM_KEY ใน dashboard.conf บนแฟลช แล้วบูตใหม่)"""
+        try:
+            if self.headers.get("X-Hive") != "1" or not farmctl.is_lan(self.client_address[0]):
+                return self._json({"ok": False, "error": "bad request"}, 400)
+            if STATE.settings.get("farm_key"):
+                return self._json({"ok": False, "error": "เครื่องนี้จับคู่กับเครื่องแม่แล้ว"}, 409)
+            if WINDOWS:
+                return self._json({"ok": False, "error": "เครื่อง Windows เป็นเครื่องแม่ ไม่รับการจับคู่"}, 409)
+            key = str(self._body().get("key") or "")
+            if len(key) < 32 or not all(c in "0123456789abcdef" for c in key):
+                return self._json({"ok": False, "error": "กุญแจไม่ถูกต้อง"}, 400)
+            with STATE.lock:
+                STATE.settings["farm_key"] = key
+                STATE.save_settings()
+            if USB:
+                from . import usb_setup
+                usb_setup.save_conf_value("FARM_KEY", key)
+            STATE.event("info", f"ฟาร์ม: จับคู่กับเครื่องแม่ {self.client_address[0]} แล้ว")
+            return self._json({"ok": True})
+        except Exception as e:  # noqa: BLE001
+            return self._json({"ok": False, "error": str(e)}, 400)
 
     def _farm_secret(self):
         """จำรหัสผ่านเว็บของเครื่องลูก (ตรวจกับเครื่องลูกจริงก่อนจำ) · เก็บใน settings.json ของเครื่องนี้ ไม่ส่งกลับหน้าเว็บ"""
@@ -1076,6 +1183,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/farm":
             farm = getattr(s, "farm", None)
             return self._json(farm.table() if farm else {"rows": [], "listening": False, "error": "ปิดฟาร์มอยู่"})
+        if path == "/api/oc/tune":
+            return self._json(s.tune)
+        if path == "/api/ai/pool":
+            from urllib.parse import parse_qs
+            pool = (parse_qs(urlparse(self.path).query).get("pool") or [""])[0].strip()
+            if not pool:
+                return self._json({"ok": False, "error": "ไม่ได้ระบุ pool"}, 400)
+            return self._json({"ok": True, "items": farmctl.pool_latency(pool)})
+        if path == "/api/farm/library":
+            parent = getattr(s, "parent", None)
+            return self._json({"items": parent.lib.table() if parent else [], "parent": bool(parent),
+                               "my_pair": farmctl.fingerprint(s.settings.get("farm_key") or "")})
         if path == "/api/history":
             return self._json(list(s.history))
         if path == "/api/log":
@@ -1108,7 +1227,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({
                 "rig": hiveconf.public(s.rig()), "oc": s.oc(), "autofan": s.autofan(),
                 "settings": {k: ("***" if k == "web_password" and v else v) for k, v in s.settings.items()
-                             if k != "farm_secrets"},
+                             if k not in ("farm_secrets", "farm_key")},
                 "miner_cmd": s.miner.cmdline,
             })
         if path == "/api/raw":
@@ -1125,6 +1244,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        if urlparse(self.path).path == "/api/farm/pair":
+            return self._farm_pair()
         if not self._auth_ok():
             return self._deny()
         if self.headers.get("X-Hive") != "1":  # กัน CSRF จากเว็บอื่น
@@ -1249,6 +1370,33 @@ class Handler(BaseHTTPRequestHandler):
                         s.save_settings()
                 elif path == "/api/oc/autotest":
                     s.autotest_start(str(body.get("id") or ""), body)
+                elif path == "/api/oc/tune":
+                    s.tune_start()
+                elif path == "/api/ai/oc":
+                    s.ai_oc_start(body.get("profile") or None)
+                elif path == "/api/farm/push":
+                    parent = getattr(s, "parent", None)
+                    if not parent:
+                        raise ValueError("เครื่องนี้ไม่ใช่เครื่องแม่")
+                    fs = next((f for f in s.flightsheets if f["id"] == body.get("fs_id")), None)
+                    if not fs:
+                        raise ValueError("ไม่พบ flight sheet")
+                    rigs = body.get("rigs") or []
+                    if rigs == "all":
+                        rigs = [pid for pid, p in s.farm.peers.items()
+                                if p.get("platform") != "windows" and time.time() - p["seen"] < 120]
+                    res = parent.push_fs(fs, list(rigs), bool(body.get("oc", True)))
+                    return self._json({"ok": True, "results": res})
+                elif path == "/api/farm/ai":
+                    parent = getattr(s, "parent", None)
+                    if not parent:
+                        raise ValueError("เครื่องนี้ไม่ใช่เครื่องแม่")
+                    return self._json({"ok": True, **parent.ai_setup(str(body.get("id") or ""))})
+                elif path == "/api/farm/learn":
+                    parent = getattr(s, "parent", None)
+                    if not parent:
+                        raise ValueError("เครื่องนี้ไม่ใช่เครื่องแม่")
+                    return self._json({"ok": True, "models": parent.learn_from(str(body.get("id") or ""))})
                 elif path == "/api/oc/profile/delete":
                     if body.get("id") == "default":
                         raise ValueError("ลบโปรไฟล์ค่าเริ่มต้นไม่ได้")
@@ -1332,8 +1480,22 @@ def main():
         threading.Thread(target=fix_clock, daemon=True).start()
     threading.Thread(target=STATE.loop, daemon=True).start()
     if STATE.settings.get("farm_enabled", True):  # ประกาศ/ฟัง rig เครื่องอื่นใน LAN (แท็บ ฟาร์ม)
+        if STATE.settings.get("farm_parent", WINDOWS):   # เครื่องแม่: มีกุญแจฟาร์ม · จับคู่เครื่องลูกใหม่เอง
+            if not STATE.settings.get("farm_key"):
+                STATE.settings["farm_key"] = farmctl.new_key()
+                STATE.save_settings()
+            STATE.parent = farmctl.Parent(STATE, DATA)
         STATE.farm = Farm(DATA, STATE.farm_summary, STATE.event)
         STATE.farm.start()
+        if getattr(STATE, "parent", None):
+            def pair_loop():
+                while True:
+                    time.sleep(15)
+                    try:
+                        STATE.parent.auto_pair()
+                    except Exception:  # noqa: BLE001
+                        traceback.print_exc()
+            threading.Thread(target=pair_loop, daemon=True).start()
     if STATE.settings.get("autostart_miner") and STATE.active_fs():
         def delayed():
             time.sleep(8)

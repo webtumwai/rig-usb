@@ -51,6 +51,11 @@ def ensure_defaults() -> None:
                 log(f"วางไฟล์เริ่มต้น {dst}")
 
 
+def save_conf_value(key: str, value: str) -> None:
+    hiveconf.write_conf(DASH_CONF, {key: value})
+    _sync()
+
+
 def save_password(pw: str) -> None:
     hiveconf.write_conf(DASH_CONF, {"WEB_PASSWORD": pw})
     _sync()
@@ -125,6 +130,11 @@ def setup_settings() -> dict:
         "autostart_miner": (conf.get("AUTOSTART") or "1") != "0",
         "gpu_roles": {},
     })
+    fk = (conf.get("FARM_KEY") or "").strip()   # กุญแจจากเครื่องแม่ (จับคู่แล้ว) · ลบบรรทัดนี้ = ให้จับคู่ใหม่ได้
+    if fk:
+        settings["farm_key"] = fk
+    else:
+        settings.pop("farm_key", None)
     tmp = sf.with_suffix(".tmp")
     tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(sf)

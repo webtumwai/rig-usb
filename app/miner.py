@@ -270,6 +270,34 @@ class Miner:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    # ---------- สถิติจากข้อความของ SRBMiner (ใช้เมื่อ API ไม่ตอบ) ----------
+    _UNITS = {"H": 1, "KH": 1e3, "MH": 1e6, "GH": 1e9, "TH": 1e12, "PH": 1e15}
+    _RE_GPU = __import__("re").compile(r"^#(\d+)\s+.+?\s+([\d.]+)\s+([KMGTP]?H)/s\s+[\d.]+W")
+    _RE_TOTAL = __import__("re").compile(r"^Hashrate\s+([\d.]+)\s+([KMGTP]?H)/s")
+    _RE_SHARES = __import__("re").compile(r"^Shares:\s+A:\s*(\d+)\s+R:\s*(\d+)\s+HW:\s*(\d+)")
+    _RE_POOL = __import__("re").compile(r"^Pool:\s+(\S+)")
+    _RE_ALGO = __import__("re").compile(r"\[ A\d+ - ([\w.-]+) \]")
+    _RE_STAMPS = __import__("re").compile(r"^(\[[\d: -]+\]\s*)+")
+
+    def _parse_stats_line(self, line: str) -> None:
+        body = self._RE_STAMPS.sub("", line).strip()   # ตัด [เวลา] นำหน้าทุกชั้น (SRBMiner ใส่เอง 1 ชั้น)
+        ls = self.__dict__.setdefault("log_stats", {})
+        if m := self._RE_GPU.match(body):
+            ls.setdefault("per_gpu", {})[int(m.group(1))] = {"hashrate": float(m.group(2)) * self._UNITS[m.group(3)],
+                                                             "bus": None}
+        elif m := self._RE_TOTAL.match(body):
+            ls.update(total=float(m.group(1)) * self._UNITS[m.group(2)], t=time.time())
+        elif m := self._RE_SHARES.match(body):
+            ls.update(accepted=int(m.group(1)), rejected=int(m.group(2)), hw_errors=int(m.group(3)))
+        elif m := self._RE_POOL.match(body):
+            ls["pool"] = m.group(1)
+        elif m := self._RE_ALGO.search(body):
+            ls["algo"] = m.group(1)
+
+    @property
+    def log_stats(self) -> dict:
+        return self.__dict__.setdefault("log_stats", {})
+
     def _reader(self, proc: subprocess.Popen):
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log_path, "a", encoding="utf-8", errors="replace") as f:
@@ -278,6 +306,7 @@ class Miner:
                 line = ANSI_RE.sub("", raw.decode("utf-8", errors="replace")).rstrip()
                 if not line:
                     continue
+                self._parse_stats_line(line)
                 stamp = time.strftime("%H:%M:%S")
                 self.lines.append(f"[{stamp}] {line}")
                 f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {line}\n")
@@ -354,7 +383,13 @@ class Miner:
             return out
         try:
             j = _http_json(f"http://127.0.0.1:{API_PORT}/", 3)
-        except Exception:
+        except Exception as e:  # noqa: BLE001
+            # 30/12: บน rig Saiwasan API ของ SRBMiner เงียบไปหลังขุด ~1 วัน (ขุดได้ปกติ) → หน้าเว็บขึ้น 0
+            # → ใช้ตารางสถิติที่ SRBMiner พิมพ์ลง log ทุก ~1 นาทีแทน และจดสาเหตุไว้ดู
+            out["api_error"] = f"{type(e).__name__}: {e}"[:200]
+            ls = self.log_stats
+            if ls.get("t") and time.time() - ls["t"] < 180:
+                out.update({k: v for k, v in ls.items() if k != "t"}, ok=True, source="log")
             return out
         out["ok"] = True
         out["version"] = j.get("miner_version", "")

@@ -1,0 +1,378 @@
+"""คุมฟาร์มจากเครื่องแม่: จับคู่เครื่องลูกอัตโนมัติ · ส่ง flight sheet · คลังค่า OC ตามรุ่นการ์ด · จูนอัตโนมัติ
+
+บทบาท
+  เครื่องแม่ (Windows) — มี farm_key (สุ่มครั้งแรก) · เห็นเครื่องลูกที่ยังไม่จับคู่ → ส่งกุญแจให้เอง
+  เครื่องลูก (แฟลช USB) — รับกุญแจได้ "ครั้งเดียว" ตอนยังไม่มีเจ้าของ · จากนั้นยอมรับคำขอที่มี X-Farm-Key ตรงกัน
+                          แทนรหัสผ่านเว็บ (ผู้ใช้ไม่ต้องรู้รหัสที่แฟลชสุ่มไว้)
+
+ประกาศ (beacon) มี "pair" = ลายนิ้วมือของกุญแจ (sha256 10 ตัวแรก) ไม่ใช่ตัวกุญแจ
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import json
+import secrets
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+def fingerprint(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()[:10] if key else ""
+
+
+def new_key() -> str:
+    return secrets.token_hex(24)
+
+
+def key_ok(settings: dict, given: str) -> bool:
+    key = settings.get("farm_key") or ""
+    return bool(key) and len(key) >= 32 and bool(given) and hmac.compare_digest(key, given)
+
+
+def is_lan(ip: str) -> bool:
+    try:
+        a = ipaddress.ip_address(ip)
+        return a.is_private or a.is_loopback or a.is_link_local
+    except ValueError:
+        return False
+
+
+# ---------- เรียก API ของเครื่องลูก ----------
+def call(peer: dict, path: str, body: dict | None = None, key: str = "", password: str = "", timeout: float = 20):
+    """คืน (status, json) · ใช้กุญแจฟาร์มถ้ามี ไม่งั้นรหัสผ่าน"""
+    import base64
+    headers = {"Content-Type": "application/json", "X-Hive": "1"}
+    if key:
+        headers["X-Farm-Key"] = key
+    elif password:
+        headers["Authorization"] = "Basic " + base64.b64encode(f"rig:{password}".encode()).decode()
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"http://{peer['ip']}:{peer['port']}{path}", data=data, headers=headers,
+                                 method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {"error": f"HTTP {e.code}"}
+    except Exception as e:  # noqa: BLE001
+        return 0, {"error": str(e)}
+
+
+# ---------- คลังค่า OC ของฟาร์ม (เครื่องแม่) ----------
+OC_FIELDS = ("CLOCK", "LCLOCK", "MEM", "LMEM", "FAN", "PLIMIT")
+
+
+class OcLibrary:
+    """{"<algo>|<รุ่นการ์ด>": {CLOCK.. PLIMIT: ค่าเดียว, hashrate, watts, rig, updated}} — ค่าต่อการ์ด 1 ใบ"""
+
+    def __init__(self, path: Path):
+        self.path = path
+        try:
+            self.items: dict = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.items = {}
+
+    @staticmethod
+    def model(name: str) -> str:
+        return (name or "").replace("NVIDIA ", "").replace("GeForce ", "").strip()
+
+    def save(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.items, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def learn(self, algo: str, gpu_names: list[str], profile: dict, rig: str, hashrate: float = 0, watts: float = 0):
+        """เก็บค่าต่อการ์ดจากโปรไฟล์ของเครื่องหนึ่ง (ค่าคั่นช่องว่าง = ต่อการ์ด) แยกตามรุ่น"""
+        learned = []
+        for i, name in enumerate(gpu_names):
+            m = self.model(name)
+            if not m or not algo:
+                continue
+            vals = {}
+            for k in OC_FIELDS:
+                parts = str(profile.get(k) or "").split()
+                vals[k] = (parts[i] if i < len(parts) else parts[-1]) if parts else ""
+            n = max(1, len(gpu_names))
+            self.items[f"{algo.lower()}|{m}"] = {**vals, "hashrate": hashrate / n, "watts": watts / n, "rig": rig,
+                                                 "updated": time.time()}
+            learned.append(m)
+        if learned:
+            self.save()
+        return sorted(set(learned))
+
+    def profile_for(self, algo: str, gpu_names: list[str]) -> dict | None:
+        """โปรไฟล์ต่อการ์ดของเครื่องหนึ่งจากคลัง · ต้องรู้จักการ์ดทุกใบ ไม่งั้นคืน None"""
+        rows = [self.items.get(f"{(algo or '').lower()}|{self.model(n)}") for n in gpu_names]
+        if not gpu_names or not all(rows):
+            return None
+        return {k: " ".join(str(r.get(k) or "0") for r in rows) if any(r.get(k) for r in rows) else ""
+                for k in OC_FIELDS}
+
+    def table(self) -> list[dict]:
+        out = []
+        for key, v in sorted(self.items.items()):
+            algo, model = key.split("|", 1)
+            out.append({"algo": algo, "model": model, **v})
+        return out
+
+
+# ---------- ตัวช่วยเครื่องแม่ ----------
+class Parent:
+    def __init__(self, state, data_dir: Path):
+        self.s = state
+        self.lib = OcLibrary(data_dir / "farm_oc.json")
+        self.tried: dict[str, float] = {}
+        self.lock = threading.Lock()
+
+    @property
+    def key(self) -> str:
+        return self.s.settings.get("farm_key") or ""
+
+    def auth_for(self, peer: dict) -> tuple[str, str]:
+        """(key, password) ที่ใช้กับเครื่องลูกนี้"""
+        if peer.get("pair") and peer.get("pair") == fingerprint(self.key):
+            return self.key, ""
+        return "", (self.s.settings.get("farm_secrets") or {}).get(peer["id"], "")
+
+    def auto_pair(self):
+        """เรียกเป็นระยะ: เครื่องลูกที่ยังไม่มีเจ้าของ → ส่งกุญแจให้ (ครั้งละไม่เกิน 1 ครั้ง/นาที/เครื่อง)"""
+        farm = getattr(self.s, "farm", None)
+        if not farm or not self.key:
+            return
+        now = time.time()
+        for pid, p in list(farm.peers.items()):
+            if p.get("pair") or now - p["seen"] > 60 or p.get("platform") == "windows":
+                continue
+            if now - self.tried.get(pid, 0) < 60:
+                continue
+            self.tried[pid] = now
+            code, j = call(p, "/api/farm/pair", {"key": self.key}, timeout=8)
+            name = p.get("worker") or p["ip"]
+            if code == 200 and j.get("ok"):
+                p["pair"] = fingerprint(self.key)
+                self.s.event("info", f"ฟาร์ม: จับคู่ {name} แล้ว — คุมจากเครื่องนี้ได้โดยไม่ต้องใช้รหัสผ่าน")
+            elif code in (401, 403, 404):  # แฟลชรุ่นเก่ายังไม่มีระบบจับคู่ → ไม่ต้องลองถี่ (ใช้รหัสผ่านที่จำไว้แทน)
+                self.tried[pid] = now + 1800
+            elif code:
+                self.s.event("warn", f"ฟาร์ม: จับคู่ {name} ไม่ได้ ({j.get('error') or code})")
+
+    def push_fs(self, fs: dict, rig_ids: list[str], with_oc: bool = True) -> list[dict]:
+        """ส่ง flight sheet (wallet แปลงเป็นค่าจริงแล้ว) ไปเครื่องลูก แล้วสั่งใช้ · แนบ OC จากคลังถ้ารู้จักการ์ด"""
+        farm = self.s.farm
+        rfs = self.s.resolve_fs(fs)
+        body = {k: rfs.get(k, "") for k in ("name", "coin", "miner", "algo", "pool", "wallet", "password", "extra",
+                                            "install_url")}
+        body.update(id=f"farm-{fs['id']}", wallet_id="", exe_path="")
+        results = []
+        for rid in rig_ids:
+            p = farm.peers.get(rid)
+            if not p or time.time() - p["seen"] > 120:
+                results.append({"id": rid, "ok": False, "msg": "ออฟไลน์"})
+                continue
+            name = p.get("worker") or p["ip"]
+            key, pw = self.auth_for(p)
+            if not key and not pw:
+                results.append({"id": rid, "rig": name, "ok": False, "msg": "ยังไม่ได้จับคู่ / ไม่รู้รหัสผ่าน"})
+                continue
+            notes = []
+            if with_oc:
+                code, st = call(p, "/api/state", key=key, password=pw)
+                gpus = [g.get("name") for g in (st.get("gpus") or [])] if code == 200 else []
+                prof = self.lib.profile_for(fs.get("algo") or "", gpus)
+                if prof and fs.get("coin"):
+                    code, j = call(p, "/api/oc/profile/save", {**prof, "id": f"farm-{fs['coin'].lower()}",
+                                                               "coin": fs["coin"], "name": f"{fs['coin']} (จากฟาร์ม)"},
+                                   key=key, password=pw)
+                    notes.append("OC จากคลังฟาร์ม" if code == 200 and j.get("ok") is not False else
+                                 f"ส่ง OC ไม่ได้: {j.get('error')}")
+                elif gpus:
+                    notes.append("ยังไม่มีค่า OC ของการ์ดรุ่นนี้ในคลัง — กด 'จูน' ที่เครื่องนี้")
+            code, j = call(p, "/api/fs/save", body, key=key, password=pw)
+            if code != 200 or j.get("ok") is False:
+                results.append({"id": rid, "rig": name, "ok": False, "msg": f"บันทึกไม่ได้: {j.get('error') or code}"})
+                continue
+            code, j = call(p, "/api/fs/apply", {"id": body["id"]}, key=key, password=pw)
+            ok = code == 200 and j.get("ok") is not False
+            results.append({"id": rid, "rig": name, "ok": ok,
+                            "msg": ("ใช้ \"" + fs["name"] + "\" แล้ว" if ok else f"สั่งใช้ไม่ได้: {j.get('error') or code}")
+                            + (" · " + " · ".join(notes) if notes else "")})
+        ok = sum(1 for r in results if r["ok"])
+        self.s.event("info", f"ฟาร์ม: ส่ง flight sheet \"{fs['name']}\" ให้ {ok}/{len(results)} เครื่อง")
+        return results
+
+    def ai_setup(self, rid: str) -> dict:
+        """สั่งเครื่องลูกเริ่ม ✨ AI ตั้งค่า OC · แนบค่าจากคลังถ้ารู้จักการ์ดทุกใบของเครื่องนั้น"""
+        p = self.s.farm.peers.get(rid)
+        if not p:
+            raise ValueError("ไม่พบเครื่องนี้")
+        key, pw = self.auth_for(p)
+        code, st = call(p, "/api/state", key=key, password=pw)
+        if code != 200:
+            raise ValueError(st.get("error") or "อ่านข้อมูลเครื่องลูกไม่ได้")
+        algo = (st.get("stats") or {}).get("algo") or (st.get("fs") or {}).get("algo") or ""
+        prof = self.lib.profile_for(algo, [g.get("name") for g in st.get("gpus") or []])
+        code, j = call(p, "/api/ai/oc", {"profile": prof}, key=key, password=pw)
+        if code != 200 or j.get("ok") is False:
+            raise ValueError(j.get("error") or f"HTTP {code}")
+        return {"from_library": bool(prof)}
+
+    def learn_from(self, rid: str) -> list[str]:
+        """เก็บค่า OC ที่เครื่องลูกใช้อยู่ (โปรไฟล์ของเหรียญที่ขุด) เข้าคลัง ตามรุ่นการ์ด"""
+        p = self.s.farm.peers.get(rid)
+        if not p:
+            raise ValueError("ไม่พบเครื่องนี้")
+        key, pw = self.auth_for(p)
+        code, st = call(p, "/api/state", key=key, password=pw)
+        code2, prof = call(p, "/api/oc/profiles", key=key, password=pw)
+        if code != 200 or code2 != 200:
+            raise ValueError("อ่านข้อมูลเครื่องลูกไม่ได้")
+        active = next((x for x in prof.get("items", []) if x["id"] == prof.get("for_active")), None)
+        algo = (st.get("stats") or {}).get("algo") or ((st.get("fs") or {}).get("algo") or "")
+        if not active or not algo:
+            raise ValueError("เครื่องลูกยังไม่ได้ขุด หรือไม่มีโปรไฟล์ OC")
+        gpus = [g.get("name") for g in st.get("gpus") or []]
+        power = sum((g.get("power_draw") or 0) for g in st.get("gpus") or [])
+        models = self.lib.learn(algo, gpus, active, p.get("worker") or p["ip"],
+                                (st.get("stats") or {}).get("total", 0), power)
+        self.s.event("info", f"ฟาร์ม: เรียนค่า OC {algo} ของ {', '.join(models)} จาก {p.get('worker')} เข้าคลังแล้ว")
+        return models
+
+
+# ---------- จูนอัตโนมัติ (เครื่องที่ขุดอยู่ ทำกับการ์ดของตัวเอง) ----------
+TUNE_FACTORS = (1.0, 0.92, 0.85, 0.78, 0.72, 0.66)
+TUNE_WARMUP, TUNE_MEASURE = 40, 90
+
+
+def tune_run(state, report):
+    """ลด Power limit ทีละขั้น วัด hashrate/ไฟจริง · เลือกค่าที่ได้ hashrate/วัตต์ดีที่สุดโดยแรงไม่ต่ำกว่า 97% ของขั้นแรง
+    ปลอดภัย: ไม่ดัน clock · ถ้า miner ล้ม/ร้อน/มี error → หยุดและใช้ขั้นก่อนหน้า"""
+    s = state
+    fs = s.active_fs()
+    p = s.oc_profile_for(fs)
+    old = dict(p)
+    gpus = s.gpus
+    if not gpus or not s.miner.running:
+        raise RuntimeError("ต้องกำลังขุดอยู่และอ่านการ์ดได้")
+    base = [g.get("power_limit") or g.get("power_default_limit") or 0 for g in gpus]
+    lo = [g.get("power_min_limit") or 0 for g in gpus]
+    hi = [g.get("power_max_limit") or b for g, b in zip(gpus, base)]
+    start = [min(h, max(b, float(x))) for b, h, x in zip(base, hi, (str(p.get("PLIMIT") or "").split() or base))]
+    results = []
+    for step, f in enumerate(TUNE_FACTORS):
+        pl = [int(max(l, s0 * f)) for l, s0 in zip(lo, start)]
+        report(f"ขั้น {step + 1}/{len(TUNE_FACTORS)}: Power limit {' '.join(map(str, pl))} W · รอการ์ดนิ่ง", step / len(TUNE_FACTORS))
+        with s.lock:
+            s.apply_oc_profile({**p, "PLIMIT": " ".join(map(str, pl))})
+        proc0, hw0 = s.miner.proc, s.stats.get("hw_errors", 0)
+        time.sleep(TUNE_WARMUP)
+        hs, ws, fail = [], [], None
+        t_end = time.time() + TUNE_MEASURE
+        while time.time() < t_end:
+            time.sleep(3)
+            if not s.miner.running or s.miner.proc is not proc0:
+                fail = "miner ปิดตัว"
+            elif any((g.get("temperature_gpu") or 0) >= 85 for g in s.gpus):
+                fail = "ร้อนเกิน 85°C"
+            elif s.stats.get("hw_errors", 0) > hw0:
+                fail = "มี error"
+            if fail:
+                break
+            if s.stats.get("total", 0) > 0:
+                hs.append(s.stats["total"])
+                ws.append(sum((g.get("power_draw") or 0) for g in s.gpus))
+        if fail or not hs:
+            report(f"ขั้น {step + 1}: {fail or 'ไม่มี hashrate'} — หยุดลดต่อ", (step + 1) / len(TUNE_FACTORS))
+            break
+        h, w = sum(hs) / len(hs), sum(ws) / len(ws)
+        results.append({"pl": pl, "h": h, "w": w, "eff": h / w if w else 0})
+        report(f"ขั้น {step + 1}: แรง {h:.4g} · ไฟ {w:.0f} W · คุ้มไฟ {h / w if w else 0:.4g}/W", (step + 1) / len(TUNE_FACTORS))
+        if results[0]["h"] and h < results[0]["h"] * 0.97:
+            break  # แรงตกเกิน 3% แล้ว ลดต่อไม่คุ้ม
+    good = [r for r in results if r["h"] >= results[0]["h"] * 0.97] if results else []
+    if not good:
+        with s.lock:
+            s.apply_oc_profile(old)
+        raise RuntimeError("จูนไม่สำเร็จ — คืนค่าเดิม")
+    best = max(good, key=lambda r: r["eff"])
+    new = {**p, "PLIMIT": " ".join(map(str, best["pl"]))}
+    with s.lock:
+        for x in s.oc_profiles:
+            if x["id"] == p["id"]:
+                x.update(PLIMIT=new["PLIMIT"])
+        s.save_oc_profiles()
+        s.apply_oc_profile(new)
+    saved = (1 - best["w"] / results[0]["w"]) * 100 if results[0]["w"] else 0
+    return {"plimit": new["PLIMIT"], "hashrate": best["h"], "watts": best["w"], "saved_pct": round(saved, 1),
+            "loss_pct": round((1 - best["h"] / results[0]["h"]) * 100, 1), "steps": results,
+            "algo": (s.stats.get("algo") or (fs or {}).get("algo") or ""),
+            "gpus": [g.get("name") for g in gpus], "profile": {k: new.get(k, "") for k in OC_FIELDS}}
+
+
+# ---------- เลือก pool ที่ตอบไวที่สุด (วัดจากเครื่องนี้ · ทุกเครื่องในบ้านใช้เน็ตเดียวกัน) ----------
+REGIONS = ("sg", "hk", "kr", "jp", "in", "au", "tr", "de", "fi", "ca", "us", "us2", "br")
+TWO_MINERS = ("asia-", "us-", "")
+
+
+def pool_candidates(pool: str) -> list[str]:
+    """sg.pearl.herominers.com:1200 → ทุกภูมิภาคของ HeroMiners · asia-rvn.2miners.com → asia-/us-/eu"""
+    hostport = pool.split("://")[-1]
+    host, _, port = hostport.partition(":")
+    labels = host.split(".")
+    out = [hostport]
+    if len(labels) >= 3 and labels[0] in REGIONS:
+        out += [".".join([r] + labels[1:]) + (f":{port}" if port else "") for r in REGIONS]
+    elif "2miners.com" in host:
+        coin = labels[0].split("-")[-1]
+        out += [f"{pre}{coin}.2miners.com" + (f":{port}" if port else "") for pre in TWO_MINERS]
+    return list(dict.fromkeys(out))
+
+
+def pool_latency(pool: str) -> list[dict]:
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    def probe(hp):
+        host, _, port = hp.partition(":")
+        try:
+            ip = socket.gethostbyname(host)
+        except OSError:
+            return None
+        hp_ip[hp] = ip
+        best = None
+        for _ in range(3):
+            t = time.time()
+            try:
+                with socket.create_connection((ip, int(port or 80)), timeout=2):
+                    ms = (time.time() - t) * 1000
+                    best = ms if best is None else min(best, ms)
+            except OSError:
+                pass
+        return {"pool": hp, "ms": round(best, 1)} if best is not None else None
+
+    hp_ip: dict[str, str] = {}
+    cands = pool_candidates(pool)
+    with ThreadPoolExecutor(16) as ex:
+        rows = [r for r in ex.map(probe, cands) if r]
+    # ชื่อต่างกันแต่ IP เดียวกัน = เซิร์ฟเวอร์เดียวกัน → เก็บตัวที่ใช้อยู่ (ตัวแรก) ไว้
+    seen, uniq = set(), []
+    for r in sorted(rows, key=lambda r: (hp_ip.get(r["pool"]) != hp_ip.get(cands[0]) or r["pool"] != cands[0], r["ms"])):
+        ip = hp_ip.get(r["pool"])
+        if ip in seen:
+            continue
+        seen.add(ip)
+        uniq.append(r)
+    uniq.sort(key=lambda r: r["ms"])
+    cur = next((r for r in uniq if r["pool"] == cands[0]), None)
+    best = uniq[0] if uniq else None
+    pick = cur if cur and best and cur["ms"] <= best["ms"] + 5 else best   # ต่างไม่ถึง 5 ms = เน็ตแกว่ง ไม่ต้องเปลี่ยน
+    for r in uniq:
+        r["pick"] = r is pick
+    return uniq

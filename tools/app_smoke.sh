@@ -85,6 +85,18 @@ assert rows["rig02"]["online"] and rows["rig02"]["running"]
 assert not rows["rig03"]["online"], "rig03 ต้องออฟไลน์"
 assert sum(1 for r in f["rows"] if r.get("self")) == 1
 P
+# จับคู่กับเครื่องแม่: รับกุญแจครั้งเดียว · กุญแจใช้แทนรหัสผ่านได้ · ครั้งที่สองต้องปฏิเสธ
+KEY=0123456789abcdef0123456789abcdef0123456789abcdef
+r1=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Hive: 1' -H 'Content-Type: application/json' -d "{\"key\":\"$KEY\"}" http://127.0.0.1:8080/api/farm/pair)
+r2=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Hive: 1' -H 'Content-Type: application/json' -d '{"key":"ffffffffffffffffffffffffffffffffffffffffffffffff"}' http://127.0.0.1:8080/api/farm/pair)
+k1=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: 10.0.0.5' -H "X-Farm-Key: $KEY" http://127.0.0.1:8080/api/state)
+k2=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: 10.0.0.5' -H "X-Farm-Key: ffffffffffffffffffffffffffffffffffffffffffffffff" http://127.0.0.1:8080/api/state)
+echo "pair: first=$r1 second=$r2 · key ok=$k1 wrong=$k2"
+[ "$r1" = 200 ] && [ "$r2" = 409 ] && [ "$k1" = 200 ] && [ "$k2" = 401 ]
+grep -q "^FARM_KEY=\"$KEY\"" "$T/conf/dashboard.conf" && echo "FARM_KEY saved to dashboard.conf"
+sleep 11
+curl -fsS -u x:citest http://127.0.0.1:8080/api/farm | python3 -c "import json,sys,hashlib;f=json.load(sys.stdin);me=[r for r in f['rows'] if r.get('self')][0];want=hashlib.sha256(b'$KEY').hexdigest()[:10];print('beacon pair',me.get('pair'),'want',want);assert me.get('pair')==want"
+curl -fsS -u x:citest http://127.0.0.1:8080/api/ai/pool?pool=sg.pearl.herominers.com:1200 | head -c 300; echo
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/state -H 'Host: 10.0.0.5')
 echo "ไม่มีรหัสผ่าน (จาก LAN) → $code"; [ "$code" = 401 ]
 cat "$T/server.log" | tail -n 20

@@ -108,7 +108,7 @@ class Farm:
             "gpus": int(_num(j.get("gpus"))), "max_temp": _num(j.get("max_temp"), None),
             "power": _num(j.get("power")), "accepted": int(_num(j.get("accepted"))),
             "rejected": int(_num(j.get("rejected"))), "mining_for": _num(j.get("mining_for")),
-            "uptime": _num(j.get("uptime")), "seen": time.time(),
+            "uptime": _num(j.get("uptime")), "pair": _txt(j.get("pair"), 16), "seen": time.time(),
         }
         with self.lock:
             old = self.peers.get(pid)

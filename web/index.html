@@ -104,7 +104,7 @@
         <label>เหรียญ<input name="coin" placeholder="PRL"></label>
         <label>Miner<select name="miner"><option value="srbminer">SRBMiner-Multi</option><option value="custom">Custom (exe อื่น)</option></select></label>
         <label>Algorithm<input name="algo" placeholder="pearlhash"></label>
-        <label class="wide">Pool<input name="pool" placeholder="sg.pearl.herominers.com:1200"></label>
+        <label class="wide">Pool<span class="inline"><input name="pool" placeholder="sg.pearl.herominers.com:1200"><button class="btn auto" type="button" id="poolBest" title="วัดความเร็วไปทุกภูมิภาคของ pool แล้วเลือกตัวที่ตอบไวที่สุด">✨ เร็วสุด</button></span></label>
         <label>Wallet<select name="wallet_id" id="fsWalletSel"></select></label>
         <label>Wallet / Template<input name="wallet" placeholder="%WAL%.%WORKER_NAME%"></label>
         <p class="hint wide" id="fsWalletPreview"></p>
@@ -189,18 +189,36 @@
       <div class="card"><div class="label">หยุด / รอ</div><div class="big t-warm" id="fmStopped">—</div><div class="sub">กดชื่อเครื่องเพื่อเปิดหน้าของเครื่องนั้น</div></div>
       <div class="card"><div class="label">ออฟไลน์</div><div class="big t-hot" id="fmOffline">—</div><div class="sub" id="fmPower">—</div></div>
     </div>
+    <div class="panel parent-only" id="fmCtl">
+      <div class="panel-h"><span>คุมจากเครื่องแม่</span><span class="muted">flight sheet + ✨ AI ตั้งค่า OC ทีละการ์ด</span></div>
+      <div class="form">
+        <label class="wide">Flight sheet ที่จะส่ง<span class="inline"><select id="fmFs"></select>
+          <button class="btn green" type="button" id="fmPushAll">🚀 ส่งให้ทุกเครื่อง</button></span></label>
+        <label class="check wide"><input type="checkbox" id="fmWithOc" checked> แนบค่า OC จากคลังฟาร์ม (เครื่องที่การ์ดรุ่นเดียวกันจูนไว้แล้ว)</label>
+        <p class="hint wide">ทีละเครื่อง: ปุ่ม <b>ส่ง</b> = ส่ง flight sheet นี้ · <b>✨ AI</b> = ตั้ง OC ทีละการ์ด (ค่าจากคลัง หรือสูตร Auto set) → ทดสอบเสถียร 4 นาที → จูนประหยัดไฟ ~10 นาที → เก็บผลเข้าคลัง · เครื่องใหม่จับคู่กับเครื่องแม่เองอัตโนมัติ ไม่ต้องใส่รหัสผ่าน</p>
+        <div class="wide muted" id="fmMsg"></div>
+      </div>
+    </div>
     <div class="panel">
       <div class="panel-h"><span>Rig ในวง LAN นี้</span><span class="muted" id="fmInfo"></span></div>
       <div class="table-wrap">
       <table class="list farm">
-        <thead><tr><th>เครื่อง</th><th>สถานะ</th><th class="r">Hashrate</th><th>เหรียญ / Algo</th><th class="r">GPU</th><th class="r">Temp สูงสุด</th><th class="r">Power</th><th class="r">Shares A/R</th><th class="r">ขุดมา</th><th class="r">ล่าสุด</th></tr></thead>
-        <tbody id="farmRows"><tr><td colspan="10" class="muted">กำลังค้นหาเครื่องอื่น…</td></tr></tbody>
+        <thead><tr><th>เครื่อง</th><th>สถานะ</th><th class="r">Hashrate</th><th>เหรียญ / Algo</th><th class="r">GPU</th><th class="r">Temp สูงสุด</th><th class="r">Power</th><th class="r">Shares A/R</th><th class="r">ขุดมา</th><th class="r">ล่าสุด</th><th class="parent-only"></th></tr></thead>
+        <tbody id="farmRows"><tr><td colspan="11" class="muted">กำลังค้นหาเครื่องอื่น…</td></tr></tbody>
       </table>
       </div>
       <p class="hint" style="padding:0 14px 12px">ทุกเครื่องประกาศสถานะให้กันทุก 10 วินาทีในวง LAN เดียวกัน (UDP พอร์ต 21551) — ไม่ต้องกรอก IP · ไม่ส่ง wallet/รหัสผ่าน · เปิดหน้าเครื่องอื่นต้องใช้รหัสผ่านของเครื่องนั้น · ไม่ได้ยินเกิน 1 นาที = ออฟไลน์</p>
     </div>
+    <div class="panel parent-only">
+      <div class="panel-h"><span>คลังค่า OC ของฟาร์ม (ต่อการ์ด 1 ใบ)</span><span class="muted">เรียนจากเครื่องที่ AI ตั้งค่า/จูนแล้ว</span></div>
+      <div class="table-wrap"><table class="list farm">
+        <thead><tr><th>การ์ด</th><th>Algo</th><th class="r">Core</th><th class="r">Lock Core</th><th class="r">Mem</th><th class="r">Lock Mem</th><th class="r">Fan</th><th class="r">Power</th><th class="r">แรง / การ์ด</th><th>จากเครื่อง</th></tr></thead>
+        <tbody id="libRows"><tr><td colspan="10" class="muted">ยังว่าง — กด ✨ AI ที่เครื่องลูก หรือ "เก็บ OC" ที่เครื่องที่ตั้งค่าดีแล้ว</td></tr></tbody>
+      </table></div>
+    </div>
   </section>
 
+  <!-- (คลังค่า OC ของฟาร์มอยู่ในแท็บฟาร์ม) -->
   <!-- Log -->
   <section id="tab-log" class="tab">
     <div class="panel">

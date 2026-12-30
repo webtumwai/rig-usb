@@ -515,8 +515,12 @@ refresh().then(() => { const t = location.hash.slice(1); if (t) $(`#tabs button[
 const FARM_STATE = { mining: ['on', 'กำลังขุด'], stopped: ['off', 'หยุด'], hot: ['off', 'ร้อนเกิน · หยุด'],
   waiting: ['wait', 'พักขุด'], no_fs: ['wait', 'ยังไม่มี flight sheet'] };
 const PLAT = { windows: 'Windows', usb: 'USB', linux: 'Linux' };
+let farmLib = null, farmFsLoaded = false;
+const farmTune = {};   // rig id → สถานะ AI/จูน ล่าสุด
 async function loadFarm() {
   let f; try { f = await api('/api/farm'); } catch (e) { return; }
+  if (!farmLib) { try { farmLib = await api('/api/farm/library'); } catch { farmLib = { parent: false, items: [] }; } }
+  document.body.classList.toggle('is-parent', !!farmLib.parent && !RIG_VIEW);
   const rows = f.rows || [], on = rows.filter(r => r.online);
   const off = rows.length - on.length, mining = on.filter(r => r.running);
   const badge = $('#farmBadge'); badge.hidden = !off; badge.textContent = off;
@@ -536,8 +540,14 @@ async function loadFarm() {
     const url = r.self ? '' : `${ROOT}rig/${r.id}/`;  // เปิดผ่านเครื่องแม่: ใช้ได้ทั้งในบ้านและทาง Tailscale
     const name = esc(r.worker || r.ip || '—');
     const seen = r.self ? 'เครื่องนี้' : r.online ? `${Math.round(r.age)} วิ` : `${fmtDur(r.age)} ที่แล้ว`;
+    const child = !r.self && r.platform !== 'windows';
+    const chip = !child ? '' : r.pair && r.pair === farmLib.my_pair ? '<span class="chip ok">🔗 จับคู่แล้ว</span>'
+      : r.pair ? '<span class="chip bad">⛔ เป็นของเครื่องแม่อื่น</span>' : '<span class="chip">⏳ รอจับคู่ / ใช้รหัสผ่าน</span>';
+    const t = farmTune[r.id];
+    const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button></td>` : '<td class="parent-only"></td>';
+    const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
     return `<tr class="${r.online ? '' : 'offline'}">
-      <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
+      <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}${chip}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
       <td class="st"><span class="badge ${cls}">${label}</span></td>
       <td class="r hr" data-l="Hashrate">${r.running && r.online ? fmtHash(r.hashrate) : '—'}</td>
       <td data-l="เหรียญ">${esc([r.coin, r.algo].filter(Boolean).join(' · ') || '—')}</td>
@@ -546,9 +556,87 @@ async function loadFarm() {
       <td class="r" data-l="Power">${n0(r.power)} W</td>
       <td class="r" data-l="Shares">${r.accepted ?? 0} / ${r.rejected ?? 0}</td>
       <td class="r" data-l="ขุดมา">${r.running && r.online ? fmtDur(r.mining_for) : '—'}</td>
-      <td class="r muted" data-l="ล่าสุด">${seen}</td></tr>`;
-  }).join('') || '<tr><td colspan="10" class="muted">ยังไม่พบเครื่องอื่น</td></tr>';
+      <td class="r muted" data-l="ล่าสุด">${seen}</td>${acts}</tr>${tuneRow}`;
+  }).join('') || '<tr><td colspan="11" class="muted">ยังไม่พบเครื่องอื่น</td></tr>';
+  if (farmLib.parent && !RIG_VIEW) farmParentExtras(rows);
 }
+
+// ---------- เครื่องแม่: ส่ง flight sheet / ✨ AI / คลัง OC ----------
+async function farmParentExtras(rows) {
+  if (!farmFsLoaded) {
+    try {
+      const fl = await api('/api/flightsheets');
+      $('#fmFs').innerHTML = fl.items.map(x => `<option value="${esc(x.id)}"${x.id === fl.active ? ' selected' : ''}>${esc(x.name)}${x.coin ? ' (' + esc(x.coin) + ')' : ''}</option>`).join('');
+      farmFsLoaded = true;
+    } catch { /* ignore */ }
+  }
+  try {
+    farmLib = await api('/api/farm/library');
+    $('#libRows').innerHTML = farmLib.items.map(x => `<tr><td class="fs-name">${esc(x.model)}</td><td data-l="Algo">${esc(x.algo)}</td>
+      <td class="r" data-l="Core">${esc(x.CLOCK || '—')}</td><td class="r" data-l="Lock Core">${esc(x.LCLOCK || '—')}</td>
+      <td class="r" data-l="Mem">${esc(x.MEM || '—')}</td><td class="r" data-l="Lock Mem">${esc(x.LMEM || '—')}</td>
+      <td class="r" data-l="Fan">${esc(x.FAN || '—')}</td><td class="r" data-l="Power">${esc(x.PLIMIT || '—')} W</td>
+      <td class="r" data-l="แรง/การ์ด">${x.hashrate ? fmtHash(x.hashrate) : '—'}${x.watts ? ' · ' + Math.round(x.watts) + ' W' : ''}</td>
+      <td data-l="จาก">${esc(x.rig || '')}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">ยังว่าง — กด ✨ AI ที่เครื่องลูก หรือ "เก็บ OC" ที่เครื่องที่ตั้งค่าดีแล้ว</td></tr>';
+  } catch { /* ignore */ }
+  for (const r of rows) {   // สถานะ ✨ AI ของเครื่องที่กำลังตั้งค่า (ดึงผ่านเครื่องแม่)
+    const t = farmTune[r.id];
+    if (!t?.running) continue;
+    try {
+      const st = await api(`rig/${r.id}/api/oc/tune`);
+      farmTune[r.id] = st;
+      if (!st.running && st.result === 'ok') {
+        try { const L = await api('/api/farm/learn', { id: r.id }); toast(`✨ ${r.worker}: ตั้งค่าเสร็จ · เก็บค่า ${L.models.join(', ')} เข้าคลังแล้ว`); farmLib = null; }
+        catch (e) { toast(e.message, true); }
+      }
+    } catch { /* ignore */ }
+  }
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-push],[data-ai],[data-learn]'); if (!b) return;
+  b.disabled = true;
+  try {
+    if (b.dataset.push) {
+      const r = await api('/api/farm/push', { fs_id: $('#fmFs').value, rigs: [b.dataset.push], oc: $('#fmWithOc').checked });
+      $('#fmMsg').textContent = r.results.map(x => `${x.rig || x.id}: ${x.ok ? '✅' : '❌'} ${x.msg}`).join(' · ');
+    } else if (b.dataset.ai) {
+      if (!confirm('✨ AI ตั้งค่า OC ให้เครื่องนี้?
+
+ตั้งค่าทีละการ์ด → ทดสอบเสถียร 4 นาที → จูนประหยัดไฟ ~10 นาที
+ระหว่างนี้แรงขุดจะแกว่ง · ไม่ผ่าน = คืนค่าเดิม')) return;
+      const r = await api('/api/farm/ai', { id: b.dataset.ai });
+      farmTune[b.dataset.ai] = { running: true, phase: r.from_library ? 'เริ่ม (ใช้ค่าจากคลังฟาร์ม)' : 'เริ่ม (สูตร Auto set)', progress: 0 };
+      toast('✨ เริ่มตั้งค่าแล้ว — ดูความคืบหน้าในตาราง');
+    } else if (b.dataset.learn) {
+      const r = await api('/api/farm/learn', { id: b.dataset.learn });
+      toast(`เก็บค่า OC ของ ${r.models.join(', ')} เข้าคลังแล้ว`); farmLib = null;
+    }
+  } catch (err) { toast(err.message, true); }
+  finally { b.disabled = false; loadFarm(); }
+});
+$('#fmPushAll').onclick = async () => {
+  const name = $('#fmFs').selectedOptions[0]?.textContent || '';
+  if (!confirm(`🚀 ส่ง flight sheet "${name}" ให้ทุกเครื่องลูกที่ออนไลน์?
+ทุกเครื่องจะเปลี่ยนไปขุดตามนี้ทันที`)) return;
+  try {
+    const r = await api('/api/farm/push', { fs_id: $('#fmFs').value, rigs: 'all', oc: $('#fmWithOc').checked });
+    $('#fmMsg').textContent = r.results.map(x => `${x.rig || x.id}: ${x.ok ? '✅' : '❌'} ${x.msg}`).join(' · ') || 'ไม่มีเครื่องลูกออนไลน์';
+  } catch (err) { toast(err.message, true); }
+};
+$('#poolBest').onclick = async () => {
+  const f = $('#fsForm'), pool = f.pool.value.trim();
+  if (!pool) return toast('ใส่ pool ก่อน แล้วกดอีกครั้ง', true);
+  const b = $('#poolBest'); b.disabled = true; b.textContent = 'กำลังวัด…';
+  try {
+    const r = await api('/api/ai/pool?pool=' + encodeURIComponent(pool));
+    if (!r.items.length) throw new Error('ติดต่อเซิร์ฟเวอร์ของ pool นี้ไม่ได้เลย');
+    const pick = r.items.find(x => x.pick) || r.items[0], same = pick.pool === pool;
+    f.pool.value = pick.pool;
+    toast('✨ ' + r.items.slice(0, 4).map(x => `${x.pool.split('.')[0]} ${x.ms} ms`).join(' · ')
+      + (same ? ' → ตัวที่ใช้อยู่เร็วที่สุดแล้ว' : ` → เปลี่ยนเป็น ${pick.pool} (กดบันทึก)`));
+  } catch (err) { toast(err.message, true); }
+  b.disabled = false; b.textContent = '✨ เร็วสุด';
+};
 
 setInterval(refresh, 3000);
 setInterval(loadFarm, 5000);
