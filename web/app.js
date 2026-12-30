@@ -545,7 +545,7 @@ async function loadFarm() {
       : r.pair ? '<span class="chip bad">⛔ เป็นของเครื่องแม่อื่น</span>'
       : (farmLib.secrets || []).includes(r.id) ? '<span class="chip ok">🔑 ใช้รหัสที่จำไว้</span>' : '<span class="chip">⏳ รอจับคู่</span>';
     const t = farmTune[r.id];
-    const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button><button class="btn" data-rename="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="เปลี่ยนชื่อเครื่องนี้ (ชื่อ worker ที่ pool เห็นด้วย)">✏️ ชื่อ</button></td>` : '<td class="parent-only"></td>';
+    const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button><button class="btn" data-rename="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="เปลี่ยนชื่อเครื่องนี้ (ชื่อ worker ที่ pool เห็นด้วย)">✏️ ชื่อ</button><button class="btn" data-diag="${esc(r.id)}" title="ดู log ระบบ: การ์ดหลุด / error ของไดรเวอร์ / เน็ต">🩺</button><button class="btn red" data-reboot="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="รีบูตเครื่องนี้">🔄</button></td>` : '<td class="parent-only"></td>';
     const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
     return `<tr class="${r.online ? '' : 'offline'}">
       <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}${chip}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
@@ -594,7 +594,7 @@ async function farmParentExtras(rows) {
   }
 }
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-push],[data-ai],[data-learn],[data-rename]'); if (!b) return;
+  const b = e.target.closest('[data-push],[data-ai],[data-learn],[data-rename],[data-diag],[data-reboot]'); if (!b) return;
   b.disabled = true;
   try {
     if (b.dataset.push) {
@@ -605,6 +605,19 @@ document.addEventListener('click', async e => {
       const r = await api('/api/farm/ai', { id: b.dataset.ai });
       farmTune[b.dataset.ai] = { running: true, phase: r.from_library ? 'เริ่ม (ใช้ค่าจากคลังฟาร์ม)' : 'เริ่ม (สูตร Auto set)', progress: 0 };
       toast('✨ เริ่มตั้งค่าแล้ว — ดูความคืบหน้าในตาราง');
+    } else if (b.dataset.reboot) {
+      if (!confirm(`🔄 รีบูตเครื่อง ${b.dataset.name}?
+หยุดขุด แล้วเปิดใหม่เองใน ~1–2 นาที`)) return;
+      await api(`rig/${b.dataset.reboot}/api/system/reboot`, {});
+      toast(`สั่งรีบูต ${b.dataset.name} แล้ว — กลับมาในตารางภายใน ~2 นาที`);
+    } else if (b.dataset.diag) {
+      const d = await api(`rig/${b.dataset.diag}/api/diag`);
+      const box = document.createElement('div'); box.className = 'diagbox';
+      box.innerHTML = `<div class="panel"><div class="panel-h"><span>🩺 log ระบบ</span><button class="btn" type="button">ปิด</button></div>
+        <pre class="log">${esc(['== การ์ดที่ PCIe เห็น ==', d.gpus_pci, '== nvidia-smi ==', d.nvidia_smi, '== kernel (NVIDIA/Xid/PCIe/LAN) ==', d.kernel, '== บริการที่ล้ม ==', d.failed, d.uptime].join('
+'))}</pre></div>`;
+      box.querySelector('button').onclick = () => box.remove();
+      document.body.appendChild(box);
     } else if (b.dataset.rename) {
       const old = b.dataset.name, raw = prompt(`ชื่อใหม่ของเครื่อง ${old}\n(ภาษาอังกฤษ ตัวเลข - _ เช่น rig02 · ห้ามซ้ำกับเครื่องอื่น)`, old);
       if (!raw || raw.trim() === old) return;

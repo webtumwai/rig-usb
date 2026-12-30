@@ -979,6 +979,23 @@ class State:
 STATE: State
 
 
+def system_diag() -> dict:
+    """สรุปสุขภาพเครื่อง: การ์ดที่ระบบเห็น · ข้อความ kernel เรื่อง NVIDIA/Xid/PCIe/เน็ต · บริการที่ล้ม"""
+    def run(cmd, limit=6000):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout[-limit:]
+        except Exception as e:  # noqa: BLE001
+            return f"({e})"
+    if WINDOWS:
+        return {"ok": False, "error": "ใช้ได้เฉพาะเครื่องแฟลช (Linux)"}
+    return {"ok": True,
+            "gpus_pci": run(["sh", "-c", "lspci -nn | grep -iE 'vga|3d controller'"]),
+            "nvidia_smi": run(["nvidia-smi", "-L"]),
+            "kernel": run(["sh", "-c", "dmesg | grep -iE 'nvrm|xid|nvidia|pcie|aer|fallen|r8169|link is|oom' | tail -n 80"]),
+            "failed": run(["systemctl", "--failed", "--no-pager"]),
+            "uptime": run(["uptime"])}
+
+
 def local_ips() -> list[str]:
     """IP ของเครื่องใน LAN (ไว้บอกผู้ใช้ว่าเปิดจากมือถือ/เครื่องอื่นที่ไหน)"""
     ips = []
@@ -1185,6 +1202,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(farm.table() if farm else {"rows": [], "listening": False, "error": "ปิดฟาร์มอยู่"})
         if path == "/api/oc/tune":
             return self._json(s.tune)
+        if path == "/api/diag":   # เครื่องไม่มีจอ: ดู log ระบบจากเครื่องแม่ (การ์ดหลุด / Xid / เน็ต) แทนการถอดแฟลชมาอ่าน
+            return self._json(system_diag())
         if path == "/api/ai/pool":
             from urllib.parse import parse_qs
             pool = (parse_qs(urlparse(self.path).query).get("pool") or [""])[0].strip()
@@ -1373,6 +1392,12 @@ class Handler(BaseHTTPRequestHandler):
                     s.autotest_start(str(body.get("id") or ""), body)
                 elif path == "/api/oc/tune":
                     s.tune_start()
+                elif path == "/api/system/reboot":
+                    if WINDOWS:
+                        raise ValueError("รีบูตจากหน้าเว็บใช้ได้เฉพาะเครื่องแฟลช (Linux)")
+                    s.event("danger", "รีบูตเครื่องตามคำสั่งจากหน้าเว็บ (ใน 5 วินาที)")
+                    s.stop_mining("รีบูตเครื่อง")
+                    threading.Timer(5, lambda: subprocess.run(["systemctl", "reboot"], check=False)).start()
                 elif path == "/api/ai/oc":
                     s.ai_oc_start(body.get("profile") or None)
                 elif path == "/api/farm/push":

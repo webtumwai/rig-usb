@@ -108,6 +108,23 @@ class OcLibrary:
             self.save()
         return sorted(set(learned))
 
+    def merged_profile(self, algo: str, gpu_names: list[str], fallback: dict) -> tuple[dict, list[str]]:
+        """ต่อการ์ด: รุ่นที่คลังรู้จัก → ค่าจากคลัง · ไม่รู้จัก → ค่าจาก fallback (สูตร Auto set ของเครื่องนั้น)
+        fallback = ค่าคั่นช่องว่างต่อการ์ด (หรือค่าเดียวใช้ทุกใบ) · คืน (โปรไฟล์, รุ่นที่ใช้ค่าจากคลัง)"""
+        def nth(v, i):
+            parts = str(v or "").split()
+            return (parts[i] if i < len(parts) else parts[-1]) if parts else ""
+        cols = {k: [] for k in OC_FIELDS}
+        known = []
+        for i, n in enumerate(gpu_names):
+            row = self.items.get(f"{(algo or '').lower()}|{self.model(n)}")
+            if row:
+                known.append(self.model(n))
+            for k in OC_FIELDS:
+                cols[k].append(str(row.get(k) or "") if row else nth(fallback.get(k), i))
+        prof = {k: " ".join(x or "0" for x in v) if any(v) else "" for k, v in cols.items()}
+        return prof, sorted(set(known))
+
     def profile_for(self, algo: str, gpu_names: list[str]) -> dict | None:
         """โปรไฟล์ต่อการ์ดของเครื่องหนึ่งจากคลัง · ต้องรู้จักการ์ดทุกใบ ไม่งั้นคืน None"""
         rows = [self.items.get(f"{(algo or '').lower()}|{self.model(n)}") for n in gpu_names]
@@ -171,6 +188,10 @@ class Parent:
         body = {k: rfs.get(k, "") for k in ("name", "coin", "miner", "algo", "pool", "wallet", "password", "extra",
                                             "install_url")}
         body.update(id=f"farm-{fs['id']}", wallet_id="", exe_path="")
+        # ท้ายกระเป๋าเป็นชื่อ worker ตายตัว (เช่น .Ketngam จาก HiveOS) → ใช้ชื่อของแต่ละเครื่องแทน ไม่งั้น pool รวมสถิติทุกเครื่องเป็นชื่อเดียว
+        w = body.get("wallet") or ""
+        if "%WORKER_NAME%" not in w and "." in w and "@" not in w:
+            body["wallet"] = w.rsplit(".", 1)[0] + ".%WORKER_NAME%"
         results = []
         for rid in rig_ids:
             p = farm.peers.get(rid)
@@ -201,6 +222,11 @@ class Parent:
                 continue
             code, j = call(p, "/api/fs/apply", {"id": body["id"]}, key=key, password=pw)
             ok = code == 200 and j.get("ok") is not False
+            if ok:  # เครื่องที่ยังไม่ได้ขุด (เช่น เครื่องใหม่ไม่มี flight sheet) → สั่งเริ่มขุดด้วย
+                c2, st2 = call(p, "/api/state", key=key, password=pw)
+                if c2 == 200 and not (st2.get("miner") or {}).get("running"):
+                    call(p, "/api/miner/start", {}, key=key, password=pw)
+                    notes.append("เริ่มขุดแล้ว")
             results.append({"id": rid, "rig": name, "ok": ok,
                             "msg": ("ใช้ \"" + fs["name"] + "\" แล้ว" if ok else f"สั่งใช้ไม่ได้: {j.get('error') or code}")
                             + (" · " + " · ".join(notes) if notes else "")})
@@ -218,11 +244,15 @@ class Parent:
         if code != 200:
             raise ValueError(st.get("error") or "อ่านข้อมูลเครื่องลูกไม่ได้")
         algo = (st.get("stats") or {}).get("algo") or (st.get("fs") or {}).get("algo") or ""
-        prof = self.lib.profile_for(algo, [g.get("name") for g in st.get("gpus") or []])
-        code, j = call(p, "/api/ai/oc", {"profile": prof}, key=key, password=pw)
+        coin = (st.get("fs") or {}).get("coin") or ""
+        names = [g.get("name") for g in st.get("gpus") or []]
+        code, sug = call(p, "/api/oc/suggest?coin=" + urllib.request.quote(coin), key=key, password=pw)
+        fallback = (sug.get("values") or {}) if code == 200 else {}
+        prof, known = self.lib.merged_profile(algo, names, fallback)
+        code, j = call(p, "/api/ai/oc", {"profile": prof if (known or fallback) else None}, key=key, password=pw)
         if code != 200 or j.get("ok") is False:
             raise ValueError(j.get("error") or f"HTTP {code}")
-        return {"from_library": bool(prof)}
+        return {"from_library": bool(known), "library_models": known, "profile": prof}
 
     def learn_from(self, rid: str) -> list[str]:
         """เก็บค่า OC ที่เครื่องลูกใช้อยู่ (โปรไฟล์ของเหรียญที่ขุด) เข้าคลัง ตามรุ่นการ์ด"""
