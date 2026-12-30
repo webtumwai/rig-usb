@@ -544,8 +544,11 @@ async function loadFarm() {
     const chip = !child ? '' : r.pair && r.pair === farmLib.my_pair ? '<span class="chip ok">🔗 จับคู่แล้ว</span>'
       : r.pair ? '<span class="chip bad">⛔ เป็นของเครื่องแม่อื่น</span>'
       : (farmLib.secrets || []).includes(r.id) ? '<span class="chip ok">🔑 ใช้รหัสที่จำไว้</span>' : '<span class="chip">⏳ รอจับคู่</span>';
-    const old = child && farmLib.version && r.ver !== farmLib.version;
-    const verChip = old ? `<span class="chip bad" title="โปรแกรมรุ่น ${esc(r.ver || 'เก่า')} · เครื่องแม่ ${esc(farmLib.version)}">⬆ มีรุ่นใหม่</span>` : '';
+    // ver ว่าง = แฟลชรุ่นก่อนมีระบบ OTA → อัปเดตผ่านหน้าเว็บไม่ได้ ต้องเขียนแฟลชใหม่ครั้งเดียว
+    const noOta = child && farmLib.version && !r.ver;
+    const old = child && farmLib.version && r.ver && r.ver !== farmLib.version;
+    const verChip = noOta ? '<span class="chip bad" title="แฟลชรุ่นนี้ยังไม่มีระบบอัปเดตจากเครื่องแม่ — เขียนแฟลชรุ่นใหม่ 1 ครั้ง แล้วต่อไปกด ⬆ ได้เลย">📀 เขียนแฟลชใหม่ 1 ครั้ง</span>'
+      : old ? `<span class="chip bad" title="โปรแกรมรุ่น ${esc(r.ver)} · เครื่องแม่ ${esc(farmLib.version)}">⬆ มีรุ่นใหม่</span>` : '';
     const t = farmTune[r.id];
     const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button><button class="btn" data-rename="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="เปลี่ยนชื่อเครื่องนี้ (ชื่อ worker ที่ pool เห็นด้วย)">✏️ ชื่อ</button>${old ? `<button class="btn auto" data-update="${esc(r.id)}" title="ส่งโปรแกรมรุ่นของเครื่องแม่ไปติดตั้ง">⬆</button>` : ''}<button class="btn" data-diag="${esc(r.id)}" title="ดู log ระบบ: การ์ดหลุด / error ของไดรเวอร์ / เน็ต">🩺</button><button class="btn red" data-reboot="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="รีบูตเครื่องนี้">🔄</button></td>` : '<td class="parent-only"></td>';
     const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
