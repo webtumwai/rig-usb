@@ -97,6 +97,26 @@ grep -q "^FARM_KEY=\"$KEY\"" "$T/conf/dashboard.conf" && echo "FARM_KEY saved to
 sleep 11
 curl -fsS -u x:citest http://127.0.0.1:8080/api/farm | python3 -c "import json,sys,hashlib;f=json.load(sys.stdin);me=[r for r in f['rows'] if r.get('self')][0];want=hashlib.sha256(b'$KEY').hexdigest()[:10];print('beacon pair',me.get('pair'),'want',want);assert me.get('pair')==want"
 curl -fsS -u x:citest http://127.0.0.1:8080/api/ai/pool?pool=sg.pearl.herominers.com:1200 | head -c 300; echo
+# อัปเดตจากเครื่องแม่ (OTA): ไฟล์ดี → ติดตั้ง · Python เสีย → ปฏิเสธทั้งชุด
+python3 - "$KEY" <<'P'
+import base64, json, sys, urllib.request
+from pathlib import Path
+sys.path.insert(0, ".")
+from app import farmctl
+key = sys.argv[1]
+def post(files):
+    req = urllib.request.Request("http://127.0.0.1:8080/api/system/update", method="POST",
+        data=json.dumps({"files": files}).encode(), headers={"Content-Type": "application/json", "X-Hive": "1",
+        "X-Farm-Key": key, "Host": "10.0.0.5"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r: return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
+files = {k: base64.b64encode(v).decode() for k, v in farmctl.bundle_files(Path(".")).items()}
+bad = dict(files); bad["app/zz.py"] = base64.b64encode(b"def (").decode()
+c1, j1 = post(bad); c2, j2 = post(files)
+print("OTA broken:", c1, j1.get("error", "")[:60], "| OTA good:", c2, j2)
+assert c1 == 400 and c2 == 200 and j2.get("ok")
+P
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/state -H 'Host: 10.0.0.5')
 echo "ไม่มีรหัสผ่าน (จาก LAN) → $code"; [ "$code" = 401 ]
 cat "$T/server.log" | tail -n 20

@@ -931,6 +931,7 @@ class State:
             "mining_for": time.time() - mi.started_at if mi.running and mi.started_at else 0,
             "uptime": time.time() - self.boot,
             "pair": farmctl.fingerprint(self.settings.get("farm_key") or ""),
+            "ver": APP_VERSION,
         }
 
     # ---------- snapshot ----------
@@ -977,6 +978,7 @@ class State:
 
 
 STATE: State
+APP_VERSION = farmctl.bundle_version(BASE)   # ลายนิ้วมือของโปรแกรม (app + หน้าเว็บ) — เครื่องแม่ใช้ดูว่าเครื่องลูกล้าสมัยไหม
 
 
 def system_diag() -> dict:
@@ -1214,7 +1216,8 @@ class Handler(BaseHTTPRequestHandler):
             parent = getattr(s, "parent", None)
             return self._json({"items": parent.lib.table() if parent else [], "parent": bool(parent),
                                "my_pair": farmctl.fingerprint(s.settings.get("farm_key") or ""),
-                               "secrets": sorted((s.settings.get("farm_secrets") or {}).keys())})
+                               "secrets": sorted((s.settings.get("farm_secrets") or {}).keys()),
+                               "version": APP_VERSION})
         if path == "/api/history":
             return self._json(list(s.history))
         if path == "/api/log":
@@ -1392,6 +1395,22 @@ class Handler(BaseHTTPRequestHandler):
                     s.autotest_start(str(body.get("id") or ""), body)
                 elif path == "/api/oc/tune":
                     s.tune_start()
+                elif path == "/api/system/update":
+                    if WINDOWS:
+                        raise ValueError("อัปเดตจากเครื่องแม่ใช้ได้เฉพาะเครื่องแฟลช (Linux)")
+                    names = farmctl.apply_bundle(BASE, body.get("files") or {})
+                    s.event("info", f"อัปเดตโปรแกรมจากเครื่องแม่ ({len(names)} ไฟล์) — รีสตาร์ตใน 2 วินาที")
+                    s.stop_mining("อัปเดตโปรแกรม")
+                    threading.Timer(2, lambda: subprocess.run(["systemctl", "restart", "rig-dashboard"], check=False)).start()
+                elif path == "/api/farm/update":
+                    parent = getattr(s, "parent", None)
+                    if not parent:
+                        raise ValueError("เครื่องนี้ไม่ใช่เครื่องแม่")
+                    rigs = body.get("rigs") or []
+                    if rigs == "all":
+                        rigs = [pid for pid, p in s.farm.peers.items()
+                                if p.get("platform") != "windows" and time.time() - p["seen"] < 120]
+                    return self._json({"ok": True, "results": parent.update_rigs(list(rigs)), "version": APP_VERSION})
                 elif path == "/api/system/reboot":
                     if WINDOWS:
                         raise ValueError("รีบูตจากหน้าเว็บใช้ได้เฉพาะเครื่องแฟลช (Linux)")

@@ -254,6 +254,32 @@ class Parent:
             raise ValueError(j.get("error") or f"HTTP {code}")
         return {"from_library": bool(known), "library_models": known, "profile": prof}
 
+    def update_rigs(self, rig_ids: list[str]) -> list[dict]:
+        """ส่งโปรแกรมรุ่นของเครื่องแม่ไปเครื่องลูกที่จับคู่แล้ว · เครื่องลูกรีสตาร์ตตัวเองหลังติดตั้ง"""
+        import base64
+        from .plat import BASE
+        files = {k: base64.b64encode(v).decode() for k, v in bundle_files(BASE).items()}
+        ver = bundle_version(BASE)
+        out = []
+        for rid in rig_ids:
+            p = self.s.farm.peers.get(rid)
+            if not p or time.time() - p["seen"] > 120:
+                out.append({"id": rid, "ok": False, "msg": "ออฟไลน์"})
+                continue
+            name = p.get("worker") or p["ip"]
+            key, pw = self.auth_for(p)
+            if not key and not pw:
+                out.append({"id": rid, "rig": name, "ok": False, "msg": "ยังไม่ได้จับคู่"})
+                continue
+            code, j = call(p, "/api/system/update", {"files": files, "version": ver}, key=key, password=pw, timeout=60)
+            ok = code == 200 and j.get("ok") is not False
+            out.append({"id": rid, "rig": name, "ok": ok,
+                        "msg": f"ติดตั้งรุ่น {ver} แล้ว · กำลังรีสตาร์ต" if ok else
+                        ("แฟลชรุ่นนี้ยังไม่มีระบบอัปเดต — เขียนแฟลชใหม่ครั้งเดียว" if code in (404, 401, 403) else
+                         f"ไม่สำเร็จ: {j.get('error') or code}")})
+        self.s.event("info", f"ฟาร์ม: อัปเดตโปรแกรมรุ่น {ver} ให้ {sum(r['ok'] for r in out)}/{len(out)} เครื่อง")
+        return out
+
     def learn_from(self, rid: str) -> list[str]:
         """เก็บค่า OC ที่เครื่องลูกใช้อยู่ (โปรไฟล์ของเหรียญที่ขุด) เข้าคลัง ตามรุ่นการ์ด"""
         p = self.s.farm.peers.get(rid)
@@ -406,3 +432,44 @@ def pool_latency(pool: str) -> list[dict]:
     for r in uniq:
         r["pick"] = r is pick
     return uniq
+
+
+# ---------- อัปเดตโปรแกรมเครื่องลูกจากเครื่องแม่ (OTA) ----------
+# ส่งเฉพาะโปรแกรมของ Rig Dashboard (app/*.py + หน้าเว็บ) — kernel/ไดรเวอร์/ระบบ ยังต้องเขียนแฟลชใหม่
+OTA_WEB = ("index.html", "app.js", "style.css")
+
+
+def bundle_files(base: Path) -> dict[str, bytes]:
+    files = {f"app/{f.name}": f.read_bytes() for f in sorted((base / "app").glob("*.py"))}
+    files.update({f"web/{n}": (base / "web" / n).read_bytes() for n in OTA_WEB if (base / "web" / n).exists()})
+    return files
+
+
+def bundle_version(base: Path) -> str:
+    h = hashlib.sha256()
+    for name, data in sorted(bundle_files(base).items()):
+        h.update(name.encode() + b"\0" + data.replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:10]
+
+
+def apply_bundle(base: Path, files: dict[str, str]) -> list[str]:
+    """เครื่องลูก: ตรวจทุกไฟล์ก่อน (ชื่อที่อนุญาต + Python คอมไพล์ผ่าน) แล้วค่อยแทนที่ทั้งหมด"""
+    import base64
+    import re
+    ok_name = re.compile(r"^(app/[a-z_][a-z0-9_]*\.py|web/(index\.html|app\.js|style\.css))$")
+    decoded = {}
+    for name, b64 in files.items():
+        if not ok_name.match(name):
+            raise ValueError(f"ไฟล์ไม่อนุญาต: {name}")
+        data = base64.b64decode(b64)
+        if name.endswith(".py"):
+            compile(data, name, "exec")   # พังตั้งแต่ตรงนี้ = ไม่แตะไฟล์ใดเลย
+        decoded[name] = data
+    if "app/server.py" not in decoded:
+        raise ValueError("ชุดอัปเดตไม่ครบ")
+    for name, data in decoded.items():
+        dst = base / name
+        tmp = dst.with_suffix(dst.suffix + ".new")
+        tmp.write_bytes(data)
+        tmp.replace(dst)
+    return sorted(decoded)
