@@ -1194,7 +1194,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/farm/library":
             parent = getattr(s, "parent", None)
             return self._json({"items": parent.lib.table() if parent else [], "parent": bool(parent),
-                               "my_pair": farmctl.fingerprint(s.settings.get("farm_key") or "")})
+                               "my_pair": farmctl.fingerprint(s.settings.get("farm_key") or ""),
+                               "secrets": sorted((s.settings.get("farm_secrets") or {}).keys())})
         if path == "/api/history":
             return self._json(list(s.history))
         if path == "/api/log":

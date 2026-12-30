@@ -542,7 +542,8 @@ async function loadFarm() {
     const seen = r.self ? 'เครื่องนี้' : r.online ? `${Math.round(r.age)} วิ` : `${fmtDur(r.age)} ที่แล้ว`;
     const child = !r.self && r.platform !== 'windows';
     const chip = !child ? '' : r.pair && r.pair === farmLib.my_pair ? '<span class="chip ok">🔗 จับคู่แล้ว</span>'
-      : r.pair ? '<span class="chip bad">⛔ เป็นของเครื่องแม่อื่น</span>' : '<span class="chip">⏳ รอจับคู่ / ใช้รหัสผ่าน</span>';
+      : r.pair ? '<span class="chip bad">⛔ เป็นของเครื่องแม่อื่น</span>'
+      : (farmLib.secrets || []).includes(r.id) ? '<span class="chip ok">🔑 ใช้รหัสที่จำไว้</span>' : '<span class="chip">⏳ รอจับคู่</span>';
     const t = farmTune[r.id];
     const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button></td>` : '<td class="parent-only"></td>';
     const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
@@ -600,10 +601,7 @@ document.addEventListener('click', async e => {
       const r = await api('/api/farm/push', { fs_id: $('#fmFs').value, rigs: [b.dataset.push], oc: $('#fmWithOc').checked });
       $('#fmMsg').textContent = r.results.map(x => `${x.rig || x.id}: ${x.ok ? '✅' : '❌'} ${x.msg}`).join(' · ');
     } else if (b.dataset.ai) {
-      if (!confirm('✨ AI ตั้งค่า OC ให้เครื่องนี้?
-
-ตั้งค่าทีละการ์ด → ทดสอบเสถียร 4 นาที → จูนประหยัดไฟ ~10 นาที
-ระหว่างนี้แรงขุดจะแกว่ง · ไม่ผ่าน = คืนค่าเดิม')) return;
+      if (!confirm('✨ AI ตั้งค่า OC ให้เครื่องนี้?\n\nตั้งค่าทีละการ์ด → ทดสอบเสถียร 4 นาที → จูนประหยัดไฟ ~10 นาที\nระหว่างนี้แรงขุดจะแกว่ง · ไม่ผ่าน = คืนค่าเดิม')) return;
       const r = await api('/api/farm/ai', { id: b.dataset.ai });
       farmTune[b.dataset.ai] = { running: true, phase: r.from_library ? 'เริ่ม (ใช้ค่าจากคลังฟาร์ม)' : 'เริ่ม (สูตร Auto set)', progress: 0 };
       toast('✨ เริ่มตั้งค่าแล้ว — ดูความคืบหน้าในตาราง');
