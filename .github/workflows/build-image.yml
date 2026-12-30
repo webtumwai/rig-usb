@@ -23,6 +23,8 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq fonts-thai-tlwg fonts-noto-color-emoji >/dev/null
           pip install -q playwright==1.49.1 && python3 -m playwright install --with-deps chromium >/dev/null
+      - name: JavaScript syntax (Chromium)
+        run: python3 tools/check_js.py web/app.js
       - name: Dashboard smoke test (USB mode, fake GPUs + fake miner)
         run: bash tools/app_smoke.sh
       - name: Screenshots

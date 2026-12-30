@@ -614,8 +614,7 @@ document.addEventListener('click', async e => {
       const d = await api(`rig/${b.dataset.diag}/api/diag`);
       const box = document.createElement('div'); box.className = 'diagbox';
       box.innerHTML = `<div class="panel"><div class="panel-h"><span>🩺 log ระบบ</span><button class="btn" type="button">ปิด</button></div>
-        <pre class="log">${esc(['== การ์ดที่ PCIe เห็น ==', d.gpus_pci, '== nvidia-smi ==', d.nvidia_smi, '== kernel (NVIDIA/Xid/PCIe/LAN) ==', d.kernel, '== บริการที่ล้ม ==', d.failed, d.uptime].join('
-'))}</pre></div>`;
+        <pre class="log">${esc(['== การ์ดที่ PCIe เห็น ==', d.gpus_pci, '== nvidia-smi ==', d.nvidia_smi, '== kernel (NVIDIA/Xid/PCIe/LAN) ==', d.kernel, '== บริการที่ล้ม ==', d.failed, d.uptime].join('\n'))}</pre></div>`;
       box.querySelector('button').onclick = () => box.remove();
       document.body.appendChild(box);
     } else if (b.dataset.rename) {
