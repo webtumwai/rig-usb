@@ -52,9 +52,10 @@ def main():
         "$l=(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue).FileSystemLabel; "
         "[pscustomobject]@{n=$n; serial=\"$($_.SerialNumber)\".Trim(); name=$_.FriendlyName; size=$_.Size; labels=@($l)} })")
         or "[]")
-    rig = [d for d in disks if "RIGCONF" in (d.get("labels") or []) and d["size"] <= 128 * 1024 ** 3]
+    # แฟลช Rig USB (RIGCONF) หรือแฟลช HiveOS (HIVE) ที่จะเปลี่ยนมาใช้ Rig USB · ต้องเจออันเดียวพอดี
+    rig = [d for d in disks if {"RIGCONF", "HIVE"} & set(d.get("labels") or []) and d["size"] <= 128 * 1024 ** 3]
     if len(rig) != 1:
-        raise SystemExit(f"ต้องเจอแฟลช Rig USB (มี RIGCONF) อันเดียวพอดี แต่เจอ {len(rig)}: {disks}")
+        raise SystemExit(f"ต้องเจอแฟลชขุด (RIGCONF หรือ HIVE) อันเดียวพอดี แต่เจอ {len(rig)}: {disks}")
     d = rig[0]
     req = {"id": uuid.uuid4().hex[:8], "disk": d["n"], "serial": d["serial"], "image": str(img), "sha256": sha}
     (OUT / "flash-request.json").write_text(json.dumps(req), encoding="utf-8")

@@ -62,10 +62,11 @@ if ($d.BusType -ne "USB") { Finish $false "ดิสก์ $($req.disk) ไม�
 if ($d.IsBoot -or $d.IsSystem) { Finish $false "ดิสก์ $($req.disk) เป็นดิสก์บูต/ระบบ — ไม่เขียน" }
 if ($d.Size -gt 128GB) { Finish $false "ดิสก์ $($req.disk) ใหญ่เกิน 128 GB — ไม่เขียน" }
 if ("$($d.SerialNumber)".Trim() -ne "$($req.serial)".Trim()) { Finish $false "serial ไม่ตรง (เจอ '$($d.SerialNumber)') — อาจเสียบแฟลชคนละอัน ไม่เขียน" }
+# แฟลช Rig USB (RIGCONF) หรือแฟลช HiveOS (HIVE) ที่จะเปลี่ยนมาใช้ Rig USB — นอกจากนี้ไม่เขียน
 $conf = Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue |
-  Where-Object { $_.FileSystemLabel -eq "RIGCONF" } | Select-Object -First 1
-if (-not $conf) { Finish $false "ดิสก์ $($req.disk) ไม่มีไดรฟ์ RIGCONF — ไม่ใช่แฟลช Rig USB ไม่เขียน" }
-Say "ดิสก์ OK: $($d.FriendlyName) $([math]::Round($d.Size/1GB,1)) GB · RIGCONF = $($conf.DriveLetter):"
+  Where-Object { $_.FileSystemLabel -eq "RIGCONF" -or $_.FileSystemLabel -eq "HIVE" } | Select-Object -First 1
+if (-not $conf) { Finish $false "ดิสก์ $($req.disk) ไม่มีไดรฟ์ RIGCONF หรือ HIVE — ไม่ใช่แฟลชขุด ไม่เขียน" }
+Say "ดิสก์ OK: $($d.FriendlyName) $([math]::Round($d.Size/1GB,1)) GB · $($conf.FileSystemLabel) = $($conf.DriveLetter):"
 
 # ---------- สำรองค่าตั้งใน RIGCONF ----------
 $bak = Join-Path $Out ("rigconf-backup-" + (Get-Date -Format yyyyMMdd-HHmmss))
