@@ -68,6 +68,8 @@ jobs:
       - name: Read diag.txt the rig wrote to RIGCONF
         run: |
           L=$(sudo losetup --show -fP out/test-uefi/test.img)
+          sudo udevadm settle || true
+          for i in $(seq 1 15); do [ -b "${L}p1" ] && break; sleep 1; sudo partprobe "$L" 2>/dev/null || true; done
           sudo mkdir -p /mnt/rc && sudo mount -o ro ${L}p1 /mnt/rc
           ls -la /mnt/rc /mnt/rc/logs
           sudo cp /mnt/rc/logs/diag.txt out/test-uefi/diag.txt
