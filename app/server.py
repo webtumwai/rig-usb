@@ -1212,6 +1212,20 @@ class Handler(BaseHTTPRequestHandler):
             if not pool:
                 return self._json({"ok": False, "error": "ไม่ได้ระบุ pool"}, 400)
             return self._json({"ok": True, "items": farmctl.pool_latency(pool)})
+        if path == "/api/farm/earnings":
+            farm = getattr(s, "farm", None)
+            if not farm:
+                return self._json({"ok": False, "error": "ปิดฟาร์มอยู่"})
+            rows = [r for r in farm.table()["rows"] if r.get("online")]
+            pools = {}
+            for f in s.flightsheets:  # เหรียญ → pool (ใช้ดึงข้อมูลเครือข่ายจาก pool นั้น)
+                if f.get("coin") and f.get("pool"):
+                    pools.setdefault(f["coin"].upper(), f["pool"])
+            fsa = s.active_fs() or {}
+            if fsa.get("coin") and fsa.get("pool"):
+                pools[fsa["coin"].upper()] = fsa["pool"]
+            return self._json({"ok": True, **farmctl.farm_earnings(
+                rows, pools, float(s.settings.get("farm_kwh_thb", 5)), float(s.settings.get("farm_overhead_pct", 10)))})
         if path == "/api/farm/library":
             parent = getattr(s, "parent", None)
             return self._json({"items": parent.lib.table() if parent else [], "parent": bool(parent),
@@ -1437,6 +1451,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not parent:
                         raise ValueError("เครื่องนี้ไม่ใช่เครื่องแม่")
                     return self._json({"ok": True, **parent.ai_setup(str(body.get("id") or ""))})
+                elif path == "/api/farm/costs":
+                    kwh, oh = float(body.get("kwh_thb", 5)), float(body.get("overhead_pct", 10))
+                    if not (0 < kwh < 100 and 0 <= oh < 100):
+                        raise ValueError("ค่าไฟต้องมากกว่า 0 และน้อยกว่า 100 บาท · ไฟส่วนเกิน 0–99%")
+                    s.settings.update(farm_kwh_thb=kwh, farm_overhead_pct=oh)
+                    s.save_settings()
                 elif path == "/api/farm/learn":
                     parent = getattr(s, "parent", None)
                     if not parent:

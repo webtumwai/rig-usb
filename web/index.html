@@ -189,6 +189,24 @@
       <div class="card"><div class="label">หยุด / รอ</div><div class="big t-warm" id="fmStopped">—</div><div class="sub">กดชื่อเครื่องเพื่อเปิดหน้าของเครื่องนั้น</div></div>
       <div class="card"><div class="label">ออฟไลน์</div><div class="big t-hot" id="fmOffline">—</div><div class="sub" id="fmPower">—</div></div>
     </div>
+    <div class="panel" id="fmEarn">
+      <div class="panel-h"><span>💰 สรุปรายได้ฟาร์ม (ประมาณ / เดือน)</span><span class="muted" id="feInfo"></span></div>
+      <div class="cards fe-cards">
+        <div class="card"><div class="label">แรงขุดรวม</div><div class="big" id="feHash">—</div><div class="sub" id="feRigs">—</div></div>
+        <div class="card"><div class="label">รายได้ / เดือน</div><div class="big t-ok" id="feIncome">—</div><div class="sub" id="feCoins">—</div></div>
+        <div class="card"><div class="label">ค่าไฟ / เดือน</div><div class="big t-warm" id="fePower">—</div><div class="sub" id="feKwh">—</div></div>
+        <div class="card"><div class="label">กำไร / เดือน</div><div class="big" id="feProfit">—</div><div class="sub" id="feDay">—</div></div>
+      </div>
+      <div class="table-wrap"><table class="list farm">
+        <thead><tr><th>เครื่อง</th><th class="r">Hashrate</th><th class="r">ไฟ (ที่ปลั๊ก)</th><th class="r">เหรียญ / เดือน</th><th class="r">รายได้</th><th class="r">ค่าไฟ</th><th class="r">กำไร</th></tr></thead>
+        <tbody id="feRows"></tbody></table></div>
+      <form class="form" id="feForm">
+        <label>ค่าไฟ บาท/หน่วย<input name="kwh_thb" type="number" step="0.01" min="0.1" value="5"></label>
+        <label>ไฟส่วนเกินของระบบ % <small>PSU/CPU/พัดลม นอกจากการ์ด</small><input name="overhead_pct" type="number" step="1" min="0" max="99" value="10"></label>
+        <div class="row"><button class="btn" type="submit">บันทึก</button></div>
+        <p class="hint wide" id="feNote">ประมาณจากแรงขุดตอนนี้ × ข้อมูลเครือข่ายและราคาจาก pool · รายได้จริงแกว่งตามราคาเหรียญและความยากของเครือข่าย</p>
+      </form>
+    </div>
     <div class="panel parent-only" id="fmCtl">
       <div class="panel-h"><span>คุมจากเครื่องแม่</span><span class="muted">flight sheet + ✨ AI ตั้งค่า OC ทีละการ์ด</span></div>
       <div class="form">

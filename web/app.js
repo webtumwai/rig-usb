@@ -565,7 +565,42 @@ async function loadFarm() {
       <td class="r muted" data-l="ล่าสุด">${seen}</td>${acts}</tr>${tuneRow}`;
   }).join('') || '<tr><td colspan="11" class="muted">ยังไม่พบเครื่องอื่น</td></tr>';
   if (farmLib.parent && !RIG_VIEW) farmParentExtras(rows);
+  loadEarnings();
 }
+
+// ---------- 💰 รายได้ / ค่าไฟ / กำไร ต่อเดือน (ประมาณ) ----------
+const baht = v => (v < 0 ? '-' : '') + '฿' + Math.abs(Math.round(v)).toLocaleString('th-TH');
+let feLast = 0, feFormInit = false;
+async function loadEarnings(force) {
+  if (!force && Date.now() - feLast < 30000) return;   // ข้อมูล pool/ราคา ไม่ต้องดึงทุก 5 วินาที
+  feLast = Date.now();
+  let e; try { e = await api('/api/farm/earnings'); } catch (err) { $('#fmEarn').hidden = true; return; }  // เครื่องแม่รุ่นเก่ายังไม่มี → ซ่อนกล่อง
+  $('#fmEarn').hidden = false;
+  const t = e.total, sym = Object.keys(e.coins)[0] || '';   // ใช้ชื่อเหรียญตาม flight sheet (PRL) ไม่ใช่ชื่อใน pool (PEARL)
+  $('#feHash').textContent = Object.entries(t.hashrate).filter(([, h]) => h > 0).map(([a, h]) => `${fmtHash(h)}`).join(' · ') || '—';
+  $('#feRigs').textContent = `${e.rows.filter(r => r.hashrate > 0).length}/${e.rows.length} เครื่องกำลังขุด · ${Math.round(t.watts)} W`;
+  $('#feIncome').textContent = baht(t.income_thb);
+  const coinsSum = e.rows.reduce((a, r) => a + r.coins_month, 0);
+  $('#feCoins').textContent = coinsSum ? `${coinsSum.toFixed(2)} ${sym}` + (Object.values(e.coins)[0] ? ` · ${sym} $${Object.values(e.coins)[0].price_usd.toFixed(2)}` : '') : '—';
+  $('#fePower').textContent = baht(t.power_thb);
+  $('#feKwh').textContent = `${Math.round(t.kwh_month).toLocaleString('th-TH')} หน่วย × ฿${e.kwh_thb}`;
+  const pf = $('#feProfit'); pf.textContent = baht(t.profit_thb); pf.className = 'big ' + (t.profit_thb >= 0 ? 't-ok' : 't-neg');
+  $('#feDay').textContent = `≈ ${baht(t.profit_thb / 30)} / วัน`;
+  $('#feInfo').textContent = e.usd_thb ? `1 USD = ${e.usd_thb.toFixed(2)} บาท` : (e.fx_error || '');
+  $('#feRows').innerHTML = e.rows.map(r => `<tr><td class="fs-name">${esc(r.worker || '')}</td>
+    <td class="r" data-l="Hashrate">${r.hashrate ? fmtHash(r.hashrate) : '—'}</td>
+    <td class="r" data-l="ไฟ">${Math.round(r.watts)} W</td>
+    <td class="r" data-l="เหรียญ/เดือน">${r.coins_month ? r.coins_month.toFixed(2) + ' ' + esc(r.coin) : (r.note ? `<span class="muted">${esc(r.note)}</span>` : '—')}</td>
+    <td class="r t-ok" data-l="รายได้">${baht(r.income_thb)}</td>
+    <td class="r t-warm" data-l="ค่าไฟ">${baht(r.power_thb)}</td>
+    <td class="r ${r.profit_thb >= 0 ? 't-ok' : 't-neg'}" data-l="กำไร">${baht(r.profit_thb)}</td></tr>`).join('');
+  if (!feFormInit) { const f = $('#feForm'); f.kwh_thb.value = e.kwh_thb; f.overhead_pct.value = e.overhead_pct; feFormInit = true; }
+}
+$('#feForm').addEventListener('submit', async ev => {
+  ev.preventDefault(); const f = ev.target;
+  try { await api('/api/farm/costs', { kwh_thb: +f.kwh_thb.value, overhead_pct: +f.overhead_pct.value }); toast('บันทึกค่าไฟแล้ว'); loadEarnings(true); }
+  catch (err) { toast(err.message, true); }
+});
 
 // ---------- เครื่องแม่: ส่ง flight sheet / ✨ AI / คลัง OC ----------
 async function farmParentExtras(rows) {

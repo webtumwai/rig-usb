@@ -473,3 +473,99 @@ def apply_bundle(base: Path, files: dict[str, str]) -> list[str]:
         tmp.write_bytes(data)
         tmp.replace(dst)
     return sorted(decoded)
+
+
+# ---------- รายได้/ค่าไฟของฟาร์ม (ประมาณ) ----------
+# รายได้/วัน = (แรงขุดเรา ÷ แรงขุดทั้งเครือข่าย) × บล็อกต่อวัน × รางวัลต่อบล็อก × (1 − ค่าธรรมเนียม pool)
+# ข้อมูลเครือข่าย/ราคาจาก API ของ HeroMiners (pool ที่ใช้อยู่) · อัตรา USD→THB จาก Frankfurter (ECB) สำรองด้วย open.er-api
+_cache: dict[str, tuple[float, object]] = {}
+
+
+def _get_json(url: str, ttl: float = 300):
+    hit = _cache.get(url)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    req = urllib.request.Request(url, headers={"User-Agent": "rig-dashboard"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.loads(r.read())
+    _cache[url] = (time.time(), data)
+    return data
+
+
+def usd_thb() -> float:
+    for url, pick in (("https://api.frankfurter.dev/v1/latest?base=USD&symbols=THB", lambda j: j["rates"]["THB"]),
+                      ("https://open.er-api.com/v6/latest/USD", lambda j: j["rates"]["THB"])):
+        try:
+            return float(pick(_get_json(url, 3600)))
+        except Exception:  # noqa: BLE001
+            continue
+    raise RuntimeError("ดึงอัตราแลกเปลี่ยนไม่ได้")
+
+
+def herominers_api(pool: str) -> str | None:
+    """sg.pearl.herominers.com:1200 → https://pearl.herominers.com/api/stats"""
+    host = pool.split("://")[-1].split(":")[0]
+    parts = host.split(".")
+    if "herominers" not in host or len(parts) < 3:
+        return None
+    coin = parts[1] if parts[0] in REGIONS else parts[0]
+    return f"https://{coin}.herominers.com/api/stats"
+
+
+def coin_daily(pool: str) -> dict:
+    """ต่อ 1 H/s: เหรียญต่อวัน · ราคา USD · ข้อมูลเครือข่าย"""
+    url = herominers_api(pool)
+    if not url:
+        raise RuntimeError("pool นี้ยังไม่รองรับการคำนวณรายได้ (รองรับ HeroMiners)")
+    j = _get_json(url)
+    cfg, net, ch = j["config"], j["network"], j.get("charts") or {}
+    units = float(cfg.get("coinUnits") or 1e8)
+    reward = float((j.get("lastblock") or {}).get("reward") or 0) / units
+    block_s = float(net.get("difficultyTarget") or cfg.get("coinDifficultyTarget") or 120)
+    net_hs = float(net.get("networkHashps") or 0)
+    fee = float(cfg.get("fee") or 0) / 100
+    price = float(ch.get("price_1h") or ch.get("price_1d") or 0)
+    if not (reward and net_hs):
+        raise RuntimeError("ข้อมูลเครือข่ายไม่ครบ")
+    per_hs = reward * (86400 / block_s) / net_hs * (1 - fee)
+    return {"per_hs_day": per_hs, "price_usd": price, "symbol": cfg.get("symbol") or "", "fee_pct": fee * 100,
+            "net_hs": net_hs, "block_s": block_s, "reward": reward, "source": url}
+
+
+def farm_earnings(rows: list[dict], fs_pools: dict[str, str], kwh_thb: float, overhead_pct: float) -> dict:
+    """rows = ตารางฟาร์ม (เฉพาะที่ออนไลน์) · fs_pools = เหรียญ → pool (จาก flight sheet ของเครื่องแม่)"""
+    try:
+        fx = usd_thb()
+    except Exception as e:  # noqa: BLE001
+        fx, fx_err = 0.0, str(e)
+    else:
+        fx_err = ""
+    out_rows, coins = [], {}
+    t = {"hashrate": {}, "watts": 0.0, "kwh_month": 0.0, "power_thb": 0.0, "income_thb": 0.0}
+    for r in rows:
+        w = float(r.get("power") or 0) * (1 + overhead_pct / 100)
+        kwh = w * 24 * 30 / 1000
+        row = {"id": r.get("id"), "worker": r.get("worker"), "coin": r.get("coin") or "", "algo": r.get("algo") or "",
+               "hashrate": float(r.get("hashrate") or 0) if r.get("running") else 0.0, "watts": round(w, 1),
+               "kwh_month": round(kwh, 1), "power_thb": round(kwh * kwh_thb, 2), "coins_month": 0.0,
+               "income_thb": 0.0, "note": ""}
+        coin = row["coin"].upper()
+        if row["hashrate"] and coin:
+            try:
+                if coin not in coins:
+                    coins[coin] = coin_daily(fs_pools.get(coin, ""))
+                c = coins[coin]
+                row["coins_month"] = round(row["hashrate"] * c["per_hs_day"] * 30, 4)
+                row["income_thb"] = round(row["coins_month"] * c["price_usd"] * fx, 2)
+            except Exception as e:  # noqa: BLE001
+                row["note"] = str(e)
+        row["profit_thb"] = round(row["income_thb"] - row["power_thb"], 2)
+        out_rows.append(row)
+        if row["algo"]:
+            t["hashrate"][row["algo"]] = t["hashrate"].get(row["algo"], 0) + row["hashrate"]
+        for k in ("watts", "kwh_month", "power_thb", "income_thb"):
+            t[k] += row[k]
+    t["profit_thb"] = t["income_thb"] - t["power_thb"]
+    t = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in t.items()}
+    return {"rows": out_rows, "total": t, "coins": coins, "usd_thb": fx, "fx_error": fx_err,
+            "kwh_thb": kwh_thb, "overhead_pct": overhead_pct, "updated": time.time()}
