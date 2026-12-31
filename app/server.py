@@ -736,7 +736,7 @@ class State:
         """ปุ่ม "ลืมใบนี้": การ์ดที่ถอดออกจากเครื่องลูกโดยตั้งใจ → ไม่ขึ้นแดงอีก"""
         _ = self.farm_slots
         with self._farm_slots_lock:
-            if self.farm_slots.get(rid, {}).pop(bus_key(bus), None) is None:
+            if (self.farm_slots.get(rid) or {}).get("cards", {}).pop(bus_key(bus), None) is None:
                 raise ValueError("ไม่พบการ์ดใบนี้ในรายการที่จำไว้")
             save_json(FARM_SLOTS_FILE, self.farm_slots)
         self._layouts_cache = None
@@ -783,11 +783,21 @@ class State:
                         "role": g.get("role"), "lost": False} for g in gl]
                 row["old"] = True
             # ใบที่เคยเห็นแต่หายไป (หลุดจนไดรเวอร์มองไม่เห็น / ถอดออก / แฟลชรุ่นเก่าที่ไม่ส่งใบหลุด) → แดง "ไม่พบ"
+            # 31/12/2026 (Ergo2 จริง): ถอดการ์ดออกแล้วรีบูต → BIOS ไล่เลข PCI ใหม่ ใบถัดไปเลื่อนเลขลงหมด
+            # → เครื่องลูกรีบูตมา (เวลาบูตเปลี่ยน) = เริ่มจำชุดการ์ดใหม่ · "ไม่พบ" ใช้เฉพาะการ์ดที่หายระหว่างเครื่องยังเปิดอยู่
+            #   (ใบที่หลุดตอนบูต เครื่องลูกรุ่นใหม่รายงานเองผ่าน nvidia-smi อยู่แล้ว)
+            boot = time.time() - float((j.get("rig") or {}).get("uptime") or 0)
             with self._farm_slots_lock:
-                known = self.farm_slots.setdefault(pr["id"], {})
+                rec, old_rec = self.farm_slots.get(pr["id"]), self.farm_slots.get(pr["id"])
+                if not isinstance(rec, dict) or "cards" not in rec:   # ยังไม่เคยจำ / ไฟล์รูปแบบเดิม (ไม่รู้เวลาบูต) → เริ่มใหม่
+                    rec = {"boot": boot, "cards": {}}
+                if abs(float(rec.get("boot") or 0) - boot) > 120:
+                    rec = {"boot": boot, "cards": {}}
+                self.farm_slots[pr["id"]] = rec
+                known = rec["cards"]
                 before = dict(known)
                 known.update({x["bus"]: x["name"] for x in lay if x.get("name")})
-                if known != before:
+                if known != before or rec is not old_rec:
                     try:
                         save_json(FARM_SLOTS_FILE, self.farm_slots)
                     except OSError:
