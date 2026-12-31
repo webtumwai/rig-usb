@@ -1,5 +1,5 @@
 ﻿# คัดลอกค่าตั้งจาก Rig Dashboard บน Windows ลงแฟลชไดร์ฟ Rig USB (ไดรฟ์ RIGCONF)
-param([string]$Source = "C:\TM_Code\hiveOS_dig")
+param([string]$Source = "E:\TM_Code\hiveOS_dig")
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 

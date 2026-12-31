@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
-GH = r"C:\TM_Code\tools\gh\bin\gh.exe"
+GH = r"E:\TM_Code\tools\gh\bin\gh.exe"
 REPO = "webtumwai/rig-usb"
 
 
