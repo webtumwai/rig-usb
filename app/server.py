@@ -62,7 +62,8 @@ FARM_SLOTS_FILE = DATA / "farm_slots.json"   # เครื่องแม่จ
 SLOTS_FILE = DATA / "gpu_slots.json"   # ชื่อการ์ดตาม PCI bus ที่เคยเห็น → ใบที่หลุดยังขึ้นชื่อรุ่นในแผนผังหลังเปิดโปรแกรมใหม่
 HEAT_MARGIN = 3        # °C ต่ำกว่า CRITICAL_TEMP: ใบไหนถึงตรงนี้ ลดไฟใบนั้นเอง (ไม่ต้องรอตัดทั้งเครื่อง)
 HEAT_STEP = 10         # วัตต์ที่ลดต่อครั้ง · ห่างกันอย่างน้อย HEAT_EVERY วินาทีต่อใบ
-HEAT_EVERY = 30
+HEAT_STEP_HOT = 30     # ถึง CRITICAL_TEMP-1 แล้ว (ร้อนเร็ว เช่น เพิ่งเปิดเครื่อง) → ลดทีเดียว 30 W
+HEAT_EVERY = 15
 COOL_RESUME = 120      # ถูกตัดเพราะร้อนแล้ว เย็นกว่า CRITICAL_TEMP-15 ต่อเนื่องเท่านี้ → กลับมาขุดเอง
 COOL_MAX_RESUMES = 3   # ตัดซ้ำเกินนี้ใน 1 ชม. = หยุดจริง รอคนดู
 LOST_RETRY = 120     # วินาที: มีการ์ดหลุดแล้ว miner ปิดตัว → ลองเริ่มใหม่ด้วยใบที่เหลือทุกเท่านี้ (แม้ปิด watchdog ไว้)
@@ -1260,7 +1261,8 @@ class State:
             pl, lo = g.get("power_limit"), g.get("power_min_limit") or 100
             if t < crit - HEAT_MARGIN or not pl or time.time() - last.get(i, 0) < HEAT_EVERY:
                 continue
-            new = int(max(lo, pl - HEAT_STEP))
+            # 31/12/2026 (Keekimaru จริง): เปิดเครื่องใหม่ 4 ใบไต่จาก 60 → 85°C ใน 30 วิ ลดทีละ 10 W ไม่ทัน → ใกล้จุดตัดลดแรงกว่า
+            new = int(max(lo, pl - (HEAT_STEP_HOT if t >= crit - 1 else HEAT_STEP)))
             if new >= pl:
                 continue
             last[i] = time.time()
