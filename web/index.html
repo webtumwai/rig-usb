@@ -23,6 +23,7 @@
 
 <nav class="tabs" id="tabs">
   <button data-tab="overview" class="active">ภาพรวม</button>
+  <button data-tab="coins">💰 เหรียญคุ้มค่าไฟ</button>
   <button data-tab="farm">ฟาร์ม <span id="farmBadge" class="nbadge" hidden></span></button>
   <button data-tab="wallets">Wallets</button>
   <button data-tab="fs">Flight Sheets</button>
@@ -78,6 +79,19 @@
   </section>
 
   <!-- Wallets -->
+  <section id="tab-coins" class="tab">
+    <div class="panel">
+      <div class="panel-h"><span>5 เหรียญที่คุ้มค่าไฟที่สุดสำหรับการ์ดในฟาร์ม</span><span class="muted" id="coinInfo">กำลังคำนวณ…</span></div>
+      <div id="coinBanner"></div>
+      <div class="table-wrap"><table class="list coins">
+        <thead><tr><th>#</th><th>เหรียญ</th><th class="r">ได้เหรียญ/วัน</th><th class="r">รายได้/วัน</th><th class="r">ค่าไฟ/วัน</th><th class="r">กำไร/วัน</th><th class="r">กำไร/เดือน</th><th>Wallet</th><th></th></tr></thead>
+        <tbody id="coinRows"><tr><td colspan="9" class="muted">กำลังโหลด…</td></tr></tbody>
+      </table></div>
+      <div id="coinResult"></div>
+      <p class="muted small coin-note" id="coinNote"></p>
+    </div>
+  </section>
+
   <section id="tab-wallets" class="tab">
     <div class="panel">
       <div class="panel-h"><span>Wallets</span><button class="btn small" id="wNew">+ เพิ่ม Wallet</button></div>

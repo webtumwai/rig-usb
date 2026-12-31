@@ -26,6 +26,7 @@ from . import gpu as gpumod
 from . import hiveconf, oc_presets, oc_task
 from . import plat
 from . import farmctl
+from . import coins as coinsmod
 from .farm import OFFLINE_AFTER as FARM_OFFLINE_AFTER, Farm
 from .plat import USB, WINDOWS
 from .miner import Miner, bus_key, clean_extra, migrate_flight_sheet, version_from_url
@@ -820,6 +821,91 @@ class State:
         self._layouts_cache = (time.time(), out)
         return out
 
+    # ---------- เหรียญคุ้มค่าไฟ ----------
+    def best_coins(self) -> dict:
+        lay = self.farm_layouts()
+        farm = getattr(self, "farm", None)
+        table = [r for r in farm.table()["rows"] if r.get("online")] if farm else [{**self.farm_summary(), "self": True}]
+        algo_of = {("self" if r.get("self") else r.get("id")): (r.get("algo") or "") for r in table}
+        counts: dict[str, int] = {}
+        sums: dict[str, dict[str, list]] = {}
+        for r in lay["rows"]:
+            algo = algo_of.get("self" if r.get("self") else r.get("id"), "")
+            srb = next((v[1] for v in coinsmod.SUPPORTED.values() if v[1] == algo), algo)
+            for g in r.get("layout") or []:
+                if g.get("lost") or not g.get("name"):
+                    continue
+                k = coinsmod.model_key(g["name"])
+                counts[k] = counts.get(k, 0) + 1
+                if srb and r.get("running", r.get("self") and self.miner.running) and (g.get("hashrate") or 0) > 0:
+                    sums.setdefault(srb, {}).setdefault(k, []).append(float(g["hashrate"]))
+        measured = {a: {k: sum(v) / len(v) for k, v in m.items()} for a, m in sums.items()}
+        # ค่าไฟ: เครื่องที่ขุดอยู่ใช้วัตต์จริง · เครื่องที่ยังไม่ขุด ประมาณจากรุ่นการ์ด (รายได้นับการ์ดทุกใบ ค่าไฟต้องนับครบด้วย)
+        running = {("self" if r.get("self") else r.get("id")) for r in table if r.get("running")}
+        watts, est_rigs = 0.0, []
+        for r in lay["rows"]:
+            key = "self" if r.get("self") else r.get("id")
+            row = next((t for t in table if ("self" if t.get("self") else t.get("id")) == key), {})
+            if key in running or not r.get("layout"):
+                watts += float(row.get("power") or 0)
+            else:
+                watts += sum(coinsmod.WATT_TABLE.get(coinsmod.model_key(g["name"]), 150)
+                             for g in r["layout"] if not g.get("lost") and g.get("name"))
+                est_rigs.append(r.get("worker"))
+        out = coinsmod.best(counts, measured, watts, float(self.settings.get("farm_kwh_thb", 5)),
+                            float(self.settings.get("farm_overhead_pct", 10)))
+        wal = {}
+        for w in self.wallets:
+            wal.setdefault(str(w.get("coin", "")).upper(), w.get("name") or w.get("id"))
+        cur = (self.active_fs() or {}).get("coin", "").upper()
+        for r in out["rows"]:
+            r["wallet"] = wal.get(r["tag"].upper(), "")
+            r["current"] = r["tag"].upper() == cur
+        out["current"] = cur
+        out["rigs"] = len(table)
+        out["est_power_rigs"] = est_rigs
+        return out
+
+    def apply_coin(self, tag: str) -> dict:
+        """ปุ่ม "ส่งให้ทุกเครื่อง": สร้าง flight sheet ของเหรียญนี้ (HeroMiners + wallet ที่มี) → ใช้ที่เครื่องนี้ + ส่งทุกเครื่องลูก"""
+        tag = tag.upper()
+        if tag not in coinsmod.SUPPORTED:
+            raise ValueError(f"ยังไม่รองรับเหรียญ {tag}")
+        w = next((x for x in self.wallets if str(x.get("coin", "")).upper() == tag), None)
+        if not w:
+            raise ValueError(f"ยังไม่มี wallet ของ {tag} — เพิ่มในแท็บ Wallets ก่อน")
+        pool = coinsmod.pool_for(tag)
+        cur = self.active_fs() or {}
+        suffix = cur.get("wallet", "").split(".", 1)[1] if "." in cur.get("wallet", "") else "%WORKER_NAME%"
+        fid = f"auto-{tag.lower()}"
+        fs = {"id": fid, "name": f"{tag} - HeroMiners (เหรียญคุ้มค่าไฟ)", "coin": tag, "miner": "srbminer",
+              "algo": coinsmod.SUPPORTED[tag][1], "pool": pool, "wallet": f"{WAL}.{suffix}", "wallet_id": w["id"],
+              "password": "x", "extra": "--disable-cpu", "exe_path": "", "install_url": cur.get("install_url", "")}
+        old = next((f for f in self.flightsheets if f["id"] == fid), None)
+        if old:
+            old.update(fs)
+        else:
+            self.flightsheets.append(fs)
+        self.save_fs()
+        self.settings["active_fs"] = fid
+        self.save_settings()
+        self.write_hive_wallet(fs)
+        self.event("info", f"เหรียญคุ้มค่าไฟ: เปลี่ยนเป็น {tag} ({pool}) ทุกเครื่อง")
+        if self.miner.running:
+            self.restart_mining(f"เปลี่ยนเหรียญเป็น {tag}")
+        elif self.mine_wanted or self.settings.get("autostart_miner"):
+            try:
+                self.start_mining(f"เปลี่ยนเหรียญเป็น {tag}")
+            except Exception as e:  # noqa: BLE001
+                self.event("warn", f"เริ่มขุด {tag} ไม่ได้: {e}")
+        results = [{"rig": self.worker(), "ok": True, "msg": f"ใช้ {tag} แล้ว"}]
+        parent, farm = getattr(self, "parent", None), getattr(self, "farm", None)
+        if parent and farm:
+            rigs = [pid for pid, pr in farm.peers.items() if pr.get("platform") != "windows" and time.time() - pr["seen"] < 120]
+            results += parent.push_fs(fs, rigs, True)
+        self._layouts_cache = None
+        return {"ok": True, "coin": tag, "pool": pool, "results": results}
+
     def _farm_alerts(self) -> None:
         """เครื่องแม่: เครื่องลูกเงียบเกิน OFFLINE_ALERT / ประกาศว่ามีการ์ดหลุด → แจ้ง Telegram (ครั้งเดียวต่อเหตุการณ์)"""
         farm = getattr(self, "farm", None)
@@ -1510,6 +1596,11 @@ class Handler(BaseHTTPRequestHandler):
         s = STATE
         if path == "/api/state":
             return self._json(s.snapshot())
+        if path == "/api/coins/best":
+            try:
+                return self._json(s.best_coins())
+            except Exception as e:  # noqa: BLE001
+                return self._json({"ok": False, "error": f"ดึงข้อมูลเหรียญไม่ได้: {e}"})
         if path == "/api/farm/layouts":
             return self._json(s.farm_layouts())
         if path == "/api/farm":
@@ -1615,6 +1706,8 @@ class Handler(BaseHTTPRequestHandler):
                     s.stop_mining()
                 elif path == "/api/miner/restart":
                     s.restart_mining()
+                elif path == "/api/coins/apply":
+                    return self._json(s.apply_coin(str(body.get("tag") or "")))
                 elif path == "/api/farm/forget_slot":
                     s.forget_slot(str(body.get("rig") or ""), str(body.get("bus") or ""))
                 elif path == "/api/gpu/identify":

@@ -175,3 +175,19 @@ a.lostchip{text-decoration:none;cursor:pointer}
 .upd-text{font-size:13px}.updrow.ok .upd-text{color:var(--green)}.updrow.fail .upd-text{color:#ffb3ae}
 @media (prefers-reduced-motion:no-preference){.updrow.run .upd-bar i{background-size:40px 100%;background-image:repeating-linear-gradient(45deg,var(--accent) 0 10px,#ffd25a 10px 20px);animation:updStripe 1s linear infinite}
 @keyframes updStripe{to{background-position:40px 0}}}
+/* ✨ AI ข้างชื่อ/หัวแผนผัง */
+.farm button.ai-chip{font:inherit;font-size:11px;margin-left:6px;cursor:pointer;color:#c9a7ff;border-color:#8f6ad8;background:rgba(143,106,216,.1)}
+.farm button.ai-chip:disabled{opacity:.6;cursor:default}
+.rigmap .btn.auto{border-color:#8f6ad8;color:#d6c2ff}
+.tuneline{padding:8px 14px 0}.tuneline .upd-bar i{background:linear-gradient(90deg,#8f6ad8,#c9a7ff)}
+.tuneline.ok .upd-bar i{background:var(--green)}.tuneline.fail .upd-bar i{background:var(--red)}
+/* เหรียญคุ้มค่าไฟ */
+.coins tr.cur td{background:rgba(47,191,113,.06)}
+.coins td.coin-name{white-space:normal}
+.coin-alert{margin:12px 14px 0}
+.coin-note{padding:8px 14px 12px;margin:0}
+#coinResult{padding:0 14px}#coinResult .alert{margin:12px 0}
+.coin-res{margin:6px 0 0;padding-left:18px}.coin-res li.ok{color:var(--green)}.coin-res li.bad{color:#ffb3ae}
+.coin-prog{padding:12px 0}
+.hr-tag{display:inline-block;font-size:10px;padding:0 6px;border-radius:8px;border:1px solid var(--line);color:var(--muted)}
+.hr-tag.ok{border-color:var(--green);color:var(--green)}

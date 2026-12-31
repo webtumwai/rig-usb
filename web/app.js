@@ -48,6 +48,7 @@ $('#tabs').addEventListener('click', e => {
   $$('#tabs button').forEach(x => x.classList.toggle('active', x === b));
   $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + currentTab));
   if (currentTab === 'overview') loadFarmLayouts();
+  if (currentTab === 'coins') loadCoins();
   if (currentTab === 'fs') loadFs();
   if (currentTab === 'wallets') loadWallets();
   if (['oc', 'wd', 'settings'].includes(currentTab)) loadConfig();
@@ -146,6 +147,20 @@ function slotsHtml(L, o) {
       ${body}${find}</div>`;
   }).join('') : '<div class="muted">ไม่พบ GPU NVIDIA</div>';
 }
+// ✨ AI ตั้ง OC อัตโนมัติ (31/12/2026): เดิมอยู่ท้ายแถวในแท็บฟาร์ม ล้นจอบนมือถือ → มีที่หัวแผนผังและข้างชื่อเครื่องด้วย
+function aiButton(r, cls = 'btn small auto') {
+  const t = farmTune[r.id];
+  if (t?.running) return `<button class="${cls}" disabled>✨ กำลังตั้งค่า… ${Math.round((t.progress || 0) * 100)}%</button>`;
+  if (r.state === 'no_fs') return `<button class="${cls}" disabled title="ส่ง flight sheet ให้เครื่องนี้ก่อน (แท็บฟาร์ม → คุมจากเครื่องแม่)">✨ AI ตั้ง OC (ต้องมี flight sheet ก่อน)</button>`;
+  return `<button class="${cls}" data-ai="${esc(r.id)}" title="ตั้งค่าทีละการ์ด → ทดสอบเสถียร 4 นาที → จูนประหยัดไฟ ~10 นาที · ไม่ผ่าน = คืนค่าเดิม">✨ AI ตั้ง OC อัตโนมัติ</button>`;
+}
+function tuneLine(id) {
+  const t = farmTune[id];
+  if (!t || !(t.running || t.result)) return '';
+  const pct = Math.round((t.progress || 0) * 100), cls = t.running ? 'run' : t.result === 'ok' ? 'ok' : 'fail';
+  return `<div class="tuneline updrow ${cls}"><div class="upd"><div class="upd-bar"><i style="width:${t.running ? pct : 100}%"></i></div>
+    <span class="upd-pct">${t.running ? pct + '%' : t.result === 'ok' ? '✅' : '❌'}</span><span class="upd-text">✨ ${esc(t.phase || t.message || '')}</span></div></div>`;
+}
 const layoutSummary = L => {
   const lost = L.filter(g => g.lost).length, hot = L.filter(g => !g.lost && g.temp >= 80).length;
   return lost ? ['bad', `⚠ การ์ดหลุด ${lost} ใบ`] : hot ? ['t-warm', `ร้อน ≥80° ${hot} ใบ`] : L.length ? ['muted', `${L.length} ใบ · ปกติ`] : ['muted', ''];
@@ -167,6 +182,7 @@ async function loadFarmLayouts() {
   let j;
   try { j = await api('/api/farm/layouts'); } catch { return; }
   const others = (j.rows || []).filter(r => !r.self);
+  await pollTunes(others);
   panel.hidden = !others.length;
   if (!others.length) return;
   const lostRigs = others.filter(r => (r.layout || []).some(g => g.lost)).length;
@@ -181,7 +197,9 @@ async function loadFarmLayouts() {
         <span class="muted small">${esc(r.ip)} · ${esc(r.platform === 'usb' ? 'แฟลช' : r.platform || '')}</span><span class="${sc} small">${esc(st)}</span>
         ${r.old ? (r.ver ? '<span class="chip bad small" title="โปรแกรมรุ่นนี้ยังไม่ส่งการ์ดที่หลุด/ปุ่มหาการ์ด — กด ⬆ ในแท็บฟาร์มเพื่ออัปเดต">⬆ โปรแกรมรุ่นเก่า · อัปเดตในแท็บฟาร์ม</span>'
           : '<span class="chip bad small" title="แฟลชรุ่นนี้ไม่มีระบบอัปเดตจากเครื่องแม่ — เขียนแฟลชรุ่นใหม่ 1 ครั้ง">📀 แฟลชรุ่นเก่า · ต้องเขียนแฟลชใหม่</span>') : ''}
+        ${r.online && !r.error && j.parent ? aiButton(r) : ''}
         <a href="${esc(url)}" class="rigmap-open small">เปิดหน้าเครื่อง →</a></div>
+      ${tuneLine(r.id)}
       ${r.error ? `<div class="alert warn rigmap-err">${esc(r.error)}</div>` : `<div class="slots">${slotsHtml(r.layout || [], { canFind: r.can_find, identify: r.identify, running: r.running, rig: r.id })}</div>`}
     </div>`;
   }).join('');
@@ -712,7 +730,7 @@ async function loadFarm() {
     const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button><button class="btn" data-rename="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="เปลี่ยนชื่อเครื่องนี้ (ชื่อ worker ที่ pool เห็นด้วย)">✏️ ชื่อ</button>${old ? `<button class="btn auto" data-update="${esc(r.id)}" title="ส่งโปรแกรมรุ่นของเครื่องแม่ไปติดตั้ง">⬆</button>` : ''}<button class="btn" data-diag="${esc(r.id)}" title="ดู log ระบบ: การ์ดหลุด / error ของไดรเวอร์ / เน็ต">🩺</button><button class="btn red" data-reboot="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="รีบูตเครื่องนี้">🔄</button></td>` : '<td class="parent-only"></td>';
     const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
     return `<tr class="${r.online ? '' : 'offline'}">
-      <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}${chip}${verChip}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
+      <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}${chip}${verChip}${child && r.online ? aiButton(r, 'chip ai-chip') : ''}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
       <td class="st"><span class="badge ${cls}">${label}</span>${(r.lost || []).length && r.online ? `<a class="chip bad lostchip" href="${esc(url || '#overview')}"${url ? '' : ' data-goto="overview"'} title="${esc(r.lost.join(' · '))} — กดเพื่อดูแผนผังการ์ดของเครื่องนี้">⚠ การ์ดหลุด ${r.lost.length} · ดูแผนผัง</a>` : ''}</td>
       <td class="r hr" data-l="Hashrate">${r.running && r.online ? fmtHash(r.hashrate) : '—'}</td>
       <td data-l="เหรียญ">${esc([r.coin, r.algo].filter(Boolean).join(' · ') || '—')}</td>
@@ -779,6 +797,9 @@ async function farmParentExtras(rows) {
       <td class="r" data-l="แรง/การ์ด">${x.hashrate ? fmtHash(x.hashrate) : '—'}${x.watts ? ' · ' + Math.round(x.watts) + ' W' : ''}</td>
       <td data-l="จาก">${esc(x.rig || '')}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">ยังว่าง — กด ✨ AI ที่เครื่องลูก หรือ "เก็บ OC" ที่เครื่องที่ตั้งค่าดีแล้ว</td></tr>';
   } catch { /* ignore */ }
+  await pollTunes(rows);
+}
+async function pollTunes(rows) {
   for (const r of rows) {   // สถานะ ✨ AI ของเครื่องที่กำลังตั้งค่า (ดึงผ่านเครื่องแม่)
     const t = farmTune[r.id];
     if (!t?.running) continue;
@@ -866,3 +887,53 @@ setInterval(loadFarmLayouts, 10000); setTimeout(loadFarmLayouts, 1200);
 setInterval(() => { if (currentTab === 'overview') drawChart(); }, 15000);
 setInterval(() => { if (currentTab === 'log') loadLog(); }, 2000);
 addEventListener('resize', drawChart);
+
+// ---------- 💰 เหรียญคุ้มค่าไฟ (31/12/2026) ----------
+const thb = v => (v < 0 ? '-' : '') + '฿' + Math.abs(v).toLocaleString('th-TH', { maximumFractionDigits: Math.abs(v) < 10 ? 2 : 0 });
+let coinBusy = false;
+async function loadCoins() {
+  if (currentTab !== 'coins' || coinBusy) return;
+  let j;
+  try { j = await api('/api/coins/best'); }
+  catch (e) { $('#coinRows').innerHTML = `<tr><td colspan="9" class="bad">${esc(e.message)}</td></tr>`; return; }
+  const gpus = Object.entries(j.gpu_counts || {}).map(([k, n]) => `${n}× ${k.replace('Ti', ' Ti')}`).join(' · ');
+  $('#coinInfo').textContent = `${j.rigs} เครื่อง · ${gpus} · ไฟตอนขุด ${Math.round(j.watts)} W${(j.est_power_rigs || []).length ? ` (${j.est_power_rigs.join(', ')} ยังไม่ขุด ใช้ค่าประมาณ)` : ''} · ค่าไฟ ${j.kwh_thb} บาท/หน่วย`;
+  const best = j.rows[0];
+  $('#coinBanner').innerHTML = best && best.profit_day < 0
+    ? `<div class="alert warn coin-alert">ที่ค่าไฟ ${j.kwh_thb} บาท/หน่วย ทุกเหรียญในรายการยัง<b>ขาดทุน</b> — ${esc(best.tag)} ขาดทุนน้อยที่สุด (${thb(best.profit_day)}/วัน) · ถ้าค่าไฟจริงต่ำกว่านี้ แก้ได้ที่แท็บฟาร์ม → สรุปรายได้ฟาร์ม</div>` : '';
+  $('#coinRows').innerHTML = j.rows.map((r, i) => {
+    const act = r.current ? '<span class="chip ok">⛏️ ขุดอยู่ตอนนี้</span>'
+      : !r.wallet ? `<button class="btn small" data-goto="wallets" title="ต้องมีที่อยู่กระเป๋าของ ${esc(r.tag)} ก่อน">+ เพิ่ม wallet ${esc(r.tag)}</button>`
+      : `<button class="btn small green" data-coin-apply="${esc(r.tag)}">🚀 ส่งให้ทุกเครื่อง</button>`;
+    return `<tr class="${r.current ? 'cur' : ''}">
+      <td>${i + 1}</td>
+      <td class="coin-name"><b>${esc(r.tag)}</b> <span class="muted">${esc(r.name)}</span><div class="muted small">${esc(r.algorithm)} · ทั้งฟาร์ม ${fmtHash(r.hashrate)} ${r.measured >= 0.9 ? '<span class="hr-tag ok">วัดจริง</span>' : r.measured > 0 ? `<span class="hr-tag ok" title="การ์ดบางรุ่นยังไม่มีค่าวัดจริง (เช่น ไม่ได้ขุดตอนนี้) ใช้ค่ามาตรฐานแทน">วัดจริง ${Math.round(r.measured * 100)}%</span>` : '<span class="hr-tag" title="ยังไม่เคยขุด algo นี้ในฟาร์ม — ใช้แรงขุดมาตรฐานของการ์ดรุ่นนี้ ของจริงอาจต่างได้">ประมาณ</span>'} · 1 ${esc(r.tag)} ≈ ฿${r.price_thb >= 1 ? r.price_thb.toFixed(2) : r.price_thb.toPrecision(2)}</div></td>
+      <td class="r" data-l="ได้เหรียญ/วัน">${r.coins_day.toLocaleString('th-TH', { maximumFractionDigits: 3 })}</td>
+      <td class="r" data-l="รายได้/วัน">${thb(r.income_day)}</td>
+      <td class="r muted" data-l="ค่าไฟ/วัน">${thb(r.power_day)}</td>
+      <td class="r ${r.profit_day >= 0 ? 'ok' : 'bad'}" data-l="กำไร/วัน"><b>${thb(r.profit_day)}</b></td>
+      <td class="r ${r.profit_day >= 0 ? 'ok' : 'bad'}" data-l="กำไร/เดือน">${thb(r.profit_day * 30)}</td>
+      <td data-l="Wallet">${r.wallet ? esc(r.wallet) : '<span class="muted">ยังไม่มี</span>'}</td>
+      <td class="acts">${act}</td></tr>`;
+  }).join('') || '<tr><td colspan="9" class="muted">ไม่พบเหรียญที่ขุดได้ด้วยการ์ดชุดนี้</td></tr>';
+
+  $('#coinNote').innerHTML = `คำนวณจาก ${esc(j.source)} · 1 BTC = $${Math.round(j.btc_usd).toLocaleString()} · $1 = ${j.usd_thb.toFixed(2)} บาท · ค่าไฟประมาณจากวัตต์ที่ใช้อยู่ตอนนี้ (+${j.overhead_pct}% ไฟส่วนเกิน) เท่ากันทุกเหรียญ`
+    + ` · จัดอันดับจาก ${j.candidates} เหรียญที่ SRBMiner + HeroMiners ขุดได้ · อัปเดต ${new Date(j.updated * 1000).toLocaleTimeString('th-TH')}`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-coin-apply]'); if (!b) return;
+  const tag = b.dataset.coinApply;
+  if (!confirm(`🚀 เปลี่ยนทุกเครื่องในฟาร์มไปขุด ${tag}?\n\nสร้าง flight sheet ${tag} (HeroMiners สิงคโปร์) → ใช้ที่เครื่องนี้ → ส่งให้ทุกเครื่องลูกที่จับคู่แล้ว\nminer จะรีสตาร์ตทุกเครื่อง · ค่า OC เดิมตั้งไว้สำหรับเหรียญเดิม อาจต้องกด ✨ AI ตั้งใหม่`)) return;
+  coinBusy = true; $$('[data-coin-apply]').forEach(x => x.disabled = true);
+  $('#coinResult').innerHTML = `<div class="upd coin-prog"><div class="upd-bar"><i style="width:30%"></i></div><span class="upd-text">กำลังส่ง ${esc(tag)} ไปทุกเครื่อง…</span></div>`;
+  try {
+    const r = await api('/api/coins/apply', { tag });
+    $('#coinResult').innerHTML = `<div class="alert info">✅ เปลี่ยนเป็น ${esc(r.coin)} · pool ${esc(r.pool)}<ul class="coin-res">${
+      r.results.map(x => `<li class="${x.ok ? 'ok' : 'bad'}">${x.ok ? '✅' : '❌'} ${esc(x.rig || x.id)}: ${esc(x.msg)}</li>`).join('')}</ul></div>`;
+    toast(`เปลี่ยนเป็น ${r.coin} แล้ว ${r.results.filter(x => x.ok).length}/${r.results.length} เครื่อง`);
+  } catch (err) {
+    $('#coinResult').innerHTML = `<div class="alert danger">❌ ${esc(err.message)}</div>`;
+  }
+  coinBusy = false; loadCoins();
+});
+setInterval(loadCoins, 60000);
