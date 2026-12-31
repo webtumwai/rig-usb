@@ -619,6 +619,9 @@ class State:
         for g in self.gpus:
             self.gpu_names[bus_key(g.get("pci_bus_id"))] = str(g.get("name", "")).replace("NVIDIA GeForce ", "")
         lost = dict(gpumod.LOST) if not getattr(self, "gpus_fail", 0) else self.lost  # อ่านไม่ได้รอบนี้ = ใช้ค่าเดิม
+        # 31/12/2026 (Ergo2 จริง): การ์ดที่หลุดบัสทำให้ OpenCL ของไดรเวอร์พังทั้งชุด ซ่อนด้วย CUDA_VISIBLE_DEVICES แล้วก็ยัง
+        # exit 1 · ลองถอดใบนั้นออกจาก PCI (nvidia-smi drain + sysfs remove) → ถอดได้แต่ไดรเวอร์ค้าง โปรเซสค้างในเคอร์เนล
+        # loop ค้างทั้งตัว (ถือ lock) → เลิกถอดอัตโนมัติ · เหลือ: แจ้งทันที + ลองขุดด้วยใบที่เหลือ · แก้จริง = รีบูต/ซ่อมการ์ด
         prev, self.lost = self.lost, lost
         new, back = sorted(set(lost) - set(prev)), sorted(set(prev) - set(lost))
         label = lambda b: f"{self.gpu_names.get(b) or 'การ์ด'} (PCI {b})"  # noqa: E731
@@ -627,7 +630,7 @@ class State:
             self.event("danger", f"การ์ดหลุด: {names} — {lost[new[0]]} · ขุดต่อด้วย {len(self.gpus)} ใบที่เหลือ")
             self.notify("lost:" + ",".join(new),
                         f"🔴 {self.worker()}: การ์ดหลุด {names}\nnvidia-smi: {lost[new[0]]}\n"
-                        f"ระบบขุดต่อด้วย {len(self.gpus)} ใบที่เหลือให้แล้ว\n"
+                        f"ระบบสั่งขุดต่อด้วย {len(self.gpus)} ใบที่เหลือแล้ว (ถ้าขุดไม่ติดจะแจ้งอีกครั้ง)\n"
                         "👉 รีบูตเครื่อง · ถ้าหลุดซ้ำให้เช็ค riser / สายไฟของใบนั้น", cooldown=3600)
         if back:
             self.event("info", f"การ์ดกลับมาแล้ว: {', '.join(label(b) for b in back)} — ขุดครบทุกใบ")
@@ -641,6 +644,11 @@ class State:
                 return
         if not self.mine_wanted or self.critical_stop or self.autotest.get("running") or not self.active_fs():
             return
+        if lost and self.lost_try and not self.miner.running:
+            # ลองไปแล้วรอบก่อนแต่ miner ไม่ติด = การ์ดหลุดบัสจนไดรเวอร์พังทั้งชุด (Ergo2 31/12) → ต้องมีคนไปที่เครื่อง
+            self.notify("lost-fail", f"🔴 {self.worker()}: ขุดด้วยใบที่เหลือไม่ได้ — การ์ดที่หลุดทำให้ไดรเวอร์ใช้งานไม่ได้ทั้งเครื่อง\n"
+                        "👉 ต้องไปที่เครื่อง: ปิดสวิตช์ค้าง 5 วิ → ถอด/เสียบ riser และสายไฟของใบที่หลุดใหม่ (หรือถอดใบนั้นออก) → เปิดเครื่อง",
+                        cooldown=3600)
         self.lost_try = time.time()
         ids, any_gpu = self.mining_targets()
         if not any_gpu:
@@ -683,11 +691,17 @@ class State:
                 added = [x for x in lost if x not in st["lost"]]
                 if added:
                     self.notify(f"plost:{pid}:{','.join(added)}",
-                                f"🔴 {name}: การ์ดหลุด {', '.join(added)}\nเครื่องนั้นขุดต่อด้วยใบที่เหลือให้แล้ว\n"
+                                f"🔴 {name}: การ์ดหลุด {', '.join(added)}\nเครื่องนั้นสั่งขุดต่อด้วยใบที่เหลือแล้ว (ตอนนี้: {p.get('state')})\n"
                                 "👉 รีบูตเครื่อง · ถ้าหลุดซ้ำให้เช็ค riser / สายไฟของใบนั้น", cooldown=3600)
                 elif not lost:
                     self.notify(f"plost-ok:{pid}", f"✅ {name}: การ์ดกลับมาครบแล้ว", cooldown=0)
                 st["lost"] = lost
+                st["lost_since"] = now if lost else 0
+            # การ์ดหลุดแล้วเกิน 3 นาทียังขุดไม่ติด = ขุดด้วยใบที่เหลือไม่ได้ → ต้องมีคนไปที่เครื่อง (ครั้งเดียวต่อชั่วโมง)
+            if lost and age <= FARM_OFFLINE_AFTER and p.get("state") != "mining" and now - st.get("lost_since", now) > 180:
+                self.notify(f"plost-fail:{pid}", f"🔴 {name}: ขุดด้วยใบที่เหลือไม่ได้ — การ์ดที่หลุดทำให้ไดรเวอร์ใช้งานไม่ได้ทั้งเครื่อง\n"
+                            "👉 ต้องไปที่เครื่อง: ปิดสวิตช์ค้าง 5 วิ → ถอด/เสียบ riser และสายไฟของใบที่หลุดใหม่ (หรือถอดใบนั้นออก) → เปิดเครื่อง",
+                            cooldown=3600)
 
     def write_hive_wallet(self, fs: dict):
         """เขียน flight sheet ที่ใช้งานกลับเป็น wallet.conf รูปแบบ HiveOS"""
