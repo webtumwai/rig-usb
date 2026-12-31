@@ -906,6 +906,46 @@ class State:
         self._layouts_cache = None
         return {"ok": True, "coin": tag, "pool": pool, "results": results}
 
+    def enforce_wallets(self) -> None:
+        """31/12/2026 กฎเหล็กของเจ้าของ: กระเป๋าของทุกเครื่องลูกต้องเหมือนเครื่องแม่เสมอ (เรียกทุก 60 วิจาก pair_loop)
+        เครื่องที่ยังไม่มี flight sheet หรือขุดเข้ากระเป๋าอื่น → ส่ง flight sheet ของเครื่องแม่ + autofan ให้ทันที + แจ้ง Telegram
+        เครื่องที่กำลัง ✨ AI ตั้ง OC อยู่ข้ามไปก่อน · ส่งไม่สำเร็จ = ลองใหม่ทุก 10 นาที"""
+        parent, farm, fs = getattr(self, "parent", None), getattr(self, "farm", None), self.active_fs()
+        if not (parent and farm and fs):
+            return
+        try:
+            mine = str(self.resolve_fs(fs).get("wallet") or "").split(".")[0]
+        except Exception:  # noqa: BLE001
+            return
+        if not mine:
+            return
+        tried = getattr(self, "_wallet_tried", {})
+        self._wallet_tried = tried
+        with farm.lock:
+            peers = [dict(x) for x in farm.peers.values()]
+        for pr in peers:
+            if pr.get("platform") == "windows" or time.time() - pr["seen"] > 60 or time.time() - tried.get(pr["id"], 0) < 600:
+                continue
+            key, pw = parent.auth_for(pr)
+            if not key and not pw:
+                continue
+            code, st = farmctl.call(pr, "/api/state", key=key, password=pw, timeout=8)
+            if code != 200 or (st.get("autotest") or {}).get("running"):
+                continue
+            theirs = parent.rig_wallet(pr, st)
+            if theirs == mine or theirs == "?":
+                continue
+            name = pr.get("worker") or pr["ip"]
+            tried[pr["id"]] = time.time()
+            why = "ยังไม่มี flight sheet" if not theirs else f"ขุดเข้ากระเป๋าอื่น ({theirs[:10]}…)"
+            try:
+                parent.setup_rig(pr["id"], with_ai=False)
+                self.event("warn", f"กฎกระเป๋า: {name} {why} → ตั้ง flight sheet ของเครื่องแม่ให้แล้ว")
+                self.notify(f"wallet:{pr['id']}", f"🔧 {name}: {why}\nตั้ง \"{fs['name']}\" (กระเป๋าเครื่องแม่) + autofan ให้แล้ว · เริ่มขุดเอง\n"
+                            "👉 กด ✨ AI ตั้ง OC ในแท็บฟาร์มเพื่อจูนแรงขุด/ไฟ", cooldown=0)
+            except Exception as e:  # noqa: BLE001
+                self.event("danger", f"กฎกระเป๋า: ตั้ง {name} ไม่สำเร็จ: {e}")
+
     def _farm_alerts(self) -> None:
         """เครื่องแม่: เครื่องลูกเงียบเกิน OFFLINE_ALERT / ประกาศว่ามีการ์ดหลุด → แจ้ง Telegram (ครั้งเดียวต่อเหตุการณ์)"""
         farm = getattr(self, "farm", None)
@@ -1708,6 +1748,11 @@ class Handler(BaseHTTPRequestHandler):
                     s.restart_mining()
                 elif path == "/api/coins/apply":
                     return self._json(s.apply_coin(str(body.get("tag") or "")))
+                elif path == "/api/farm/setup":
+                    parent = getattr(s, "parent", None)
+                    if not parent:
+                        raise ValueError("เครื่องนี้ไม่ใช่เครื่องแม่")
+                    return self._json({"ok": True, **parent.setup_rig(str(body.get("id") or ""), True)})
                 elif path == "/api/farm/forget_slot":
                     s.forget_slot(str(body.get("rig") or ""), str(body.get("bus") or ""))
                 elif path == "/api/gpu/identify":
@@ -1964,10 +2009,14 @@ def main():
         STATE.farm.start()
         if getattr(STATE, "parent", None):
             def pair_loop():
+                n = 0
                 while True:
                     time.sleep(15)
+                    n += 1
                     try:
                         STATE.parent.auto_pair()
+                        if n % 4 == 0:   # ทุก 60 วิ: กฎกระเป๋า (ทุกเครื่องลูก = กระเป๋าเครื่องแม่)
+                            STATE.enforce_wallets()
                     except Exception:  # noqa: BLE001
                         traceback.print_exc()
             threading.Thread(target=pair_loop, daemon=True).start()

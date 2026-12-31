@@ -254,6 +254,50 @@ class Parent:
             raise ValueError(j.get("error") or f"HTTP {code}")
         return {"from_library": bool(known), "library_models": known, "profile": prof}
 
+    SAFE_FAN = {"ENABLED": "1", "TARGET_TEMP": "68", "MIN_FAN": "40", "MAX_FAN": "100", "CRITICAL_TEMP": "85"}
+
+    def rig_wallet(self, p: dict, st: dict | None = None) -> str:
+        """ที่อยู่กระเป๋าที่เครื่องลูกใช้ขุดจริง (ตัดชื่อ worker ทิ้ง) · '' = ยังไม่มี flight sheet"""
+        key, pw = self.auth_for(p)
+        if st is None:
+            code, st = call(p, "/api/state", key=key, password=pw, timeout=8)
+            if code != 200:
+                return "?"
+        w = str((st.get("fs") or {}).get("wallet") or "")
+        if not w:
+            return ""
+        if "%WAL%" in w:   # flight sheet ที่นำเข้าจาก HiveOS: ค่าจริงอยู่ในคำสั่ง miner
+            code, cfg = call(p, "/api/config", key=key, password=pw, timeout=8)
+            cmd = cfg.get("miner_cmd") or [] if code == 200 else []
+            w = cmd[cmd.index("--wallet") + 1] if "--wallet" in cmd else "?"
+        return w.split(".")[0]
+
+    def setup_rig(self, rid: str, with_ai: bool = True) -> dict:
+        """31/12/2026 กฎเหล็กของเจ้าของ: กระเป๋าทุกเครื่อง = เครื่องแม่ · ปุ่มเดียวตั้งเครื่องลูกให้พร้อมขุด
+        ส่ง flight sheet ที่เครื่องแม่ใช้อยู่ (OC จากคลังถ้ามี) → เปิด autofan + จุดตัด 85°C → ✨ AI ตั้ง OC"""
+        fs = self.s.active_fs()
+        if not fs:
+            raise ValueError("เครื่องแม่ยังไม่ได้เลือก flight sheet")
+        p = self.s.farm.peers.get(rid)
+        if not p:
+            raise ValueError("ไม่พบเครื่องนี้")
+        res = self.push_fs(fs, [rid], True)[0]
+        if not res.get("ok"):
+            raise ValueError(res.get("msg") or "ส่ง flight sheet ไม่สำเร็จ")
+        key, pw = self.auth_for(p)
+        call(p, "/api/watchdog/save", self.SAFE_FAN, key=key, password=pw)
+        out = {"fs": fs["name"], "push": res.get("msg"), "ai": None}
+        if with_ai:
+            for _ in range(15):   # รอ miner ขึ้นก่อนเริ่ม ✨ AI (มันวัดแรงขุดจริง)
+                code, st = call(p, "/api/state", key=key, password=pw, timeout=8)
+                if code == 200 and (st.get("miner") or {}).get("running"):
+                    break
+                time.sleep(2)
+            out["ai"] = self.ai_setup(rid)
+        self.s.event("info", f"ฟาร์ม: ตั้ง {p.get('worker') or p['ip']} ให้พร้อมขุด (\"{fs['name']}\" + autofan"
+                             + (" + ✨ AI" if with_ai else "") + ")")
+        return out
+
     def update_rigs(self, rig_ids: list[str]) -> list[dict]:
         """ส่งโปรแกรมรุ่นของเครื่องแม่ไปเครื่องลูกที่จับคู่แล้ว · เครื่องลูกรีสตาร์ตตัวเองหลังติดตั้ง"""
         import base64

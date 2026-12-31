@@ -151,7 +151,7 @@ function slotsHtml(L, o) {
 function aiButton(r, cls = 'btn small auto') {
   const t = farmTune[r.id];
   if (t?.running) return `<button class="${cls}" disabled>✨ กำลังตั้งค่า… ${Math.round((t.progress || 0) * 100)}%</button>`;
-  if (r.state === 'no_fs') return `<button class="${cls}" disabled title="ส่ง flight sheet ให้เครื่องนี้ก่อน (แท็บฟาร์ม → คุมจากเครื่องแม่)">✨ AI ตั้ง OC (ต้องมี flight sheet ก่อน)</button>`;
+  if (r.state === 'no_fs') return `<button class="${cls}" data-setup="${esc(r.id)}" title="ส่ง flight sheet + กระเป๋าของเครื่องแม่ → เปิด autofan → ✨ AI ตั้ง OC ให้ในคลิกเดียว">✨ AI ตั้งให้พร้อมขุด (flight sheet + OC)</button>`;
   return `<button class="${cls}" data-ai="${esc(r.id)}" title="ตั้งค่าทีละการ์ด → ทดสอบเสถียร 4 นาที → จูนประหยัดไฟ ~10 นาที · ไม่ผ่าน = คืนค่าเดิม">✨ AI ตั้ง OC อัตโนมัติ</button>`;
 }
 function tuneLine(id) {
@@ -204,6 +204,21 @@ async function loadFarmLayouts() {
     </div>`;
   }).join('');
 }
+document.addEventListener('click', async e => {   // เครื่องที่ยังไม่มี flight sheet: ปุ่มเดียวตั้งให้พร้อมขุด (กฎเหล็ก: กระเป๋า = เครื่องแม่)
+  const b = e.target.closest('[data-setup]'); if (!b) return;
+  const id = b.dataset.setup;
+  b.disabled = true; b.textContent = '⏳ กำลังตั้ง flight sheet + autofan…';
+  farmTune[id] = { running: true, phase: 'ส่ง flight sheet ของเครื่องแม่ + เปิด autofan…', progress: 0.02 };
+  try {
+    const r = await api('/api/farm/setup', { id });
+    farmTune[id] = { running: true, phase: r.ai?.from_library ? 'เริ่ม ✨ AI (ใช้ค่าจากคลังฟาร์ม)' : 'เริ่ม ✨ AI (สูตร Auto set)', progress: 0.05 };
+    toast(`✅ ตั้ง "${r.fs}" แล้ว · ${r.push} · ✨ AI กำลังตั้ง OC — ดูความคืบหน้าใต้ชื่อเครื่อง`);
+  } catch (err) {
+    delete farmTune[id];
+    toast(err.message, true);
+  }
+  loadFarm(); loadFarmLayouts();
+});
 document.addEventListener('click', async e => {
   const f = e.target.closest('[data-forget]'); if (!f) return;
   f.disabled = true;
