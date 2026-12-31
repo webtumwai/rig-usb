@@ -128,3 +128,28 @@ body:not(.is-parent) .parent-only{display:none!important}
   .list td.acts{display:flex;padding-top:8px}
 }
 @media(max-width:600px){.top{gap:8px}.big{font-size:20px}main{padding:10px}}
+/* แผนผังการ์ด (31/12/2026): ช่องเรียงจาก CPU · ใบหลุด = แดงกะพริบ · ร้อน ≥80° = ส้ม · กำลังหาการ์ด = เหลืองหมุน */
+.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:12px 14px}
+.slot{background:var(--panel2);border:2px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;min-width:0;position:relative}
+.slot-pos{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;letter-spacing:.03em}
+.slot-fans{display:flex;gap:6px;justify-content:center;margin:2px 0}
+.slot-fans i{width:26px;height:26px;border-radius:50%;border:5px solid #3a4658;background:radial-gradient(circle,#2a3443 32%,transparent 34%)}
+.slot-name{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slot-pci{color:var(--muted);font-size:12px;font-family:Consolas,"Cascadia Mono",monospace}
+.slot-stats{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;font-variant-numeric:tabular-nums}
+.slot-hr{color:var(--accent);font-weight:600;font-size:13px;font-variant-numeric:tabular-nums}
+.slot .btn{margin-top:4px;align-self:flex-start}
+.slot.lost{border-color:var(--red);background:rgba(229,83,75,.12)}
+.slot.lost .slot-fans i{border-color:rgba(229,83,75,.55)}
+.slot-state{align-self:flex-start;background:var(--red);color:#fff;font-weight:700;font-size:12px;padding:2px 10px;border-radius:10px}
+.slot-why{color:#f3a49e;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot.hot{border-color:var(--orange)}
+.slot.finding{border-color:var(--accent);box-shadow:0 0 0 3px rgba(245,180,0,.25)}
+.slots-note{margin:0;padding:0 14px 12px}
+a.lostchip{text-decoration:none;cursor:pointer}
+@media (prefers-reduced-motion:no-preference){
+  .slot.lost{animation:slotPulse 1.8s ease-in-out infinite}
+  @keyframes slotPulse{50%{box-shadow:0 0 0 6px rgba(229,83,75,.18)}}
+  .slot.finding .slot-fans i{animation:fanSpin .6s linear infinite;border-top-color:var(--accent)}
+  @keyframes fanSpin{to{transform:rotate(360deg)}}
+}

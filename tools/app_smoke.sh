@@ -118,6 +118,8 @@ print(want, "running", s["miner"]["running"], "gpus", len(s["gpus"]), "env", las
 ok = s["miner"]["running"] and last_env is not None
 if want == "lost":
     ok = ok and len(s["gpus"]) == 1 and last_env == "GPU-fake-3090-0000" and me.get("lost") and "การ์ดหลุด" in events
+    lay = s.get("layout") or []   # แผนผัง: ใบที่หลุดยังอยู่ในช่องเดิม (ลำดับตาม PCI bus)
+    ok = ok and [x["bus"] for x in lay] == ["05:00.0", "07:00.0"] and lay[1]["lost"] and lay[1]["name"] == "RTX 3060"
 else:
     ok = ok and len(s["gpus"]) == 2 and last_env == "" and not me.get("lost") and "การ์ดกลับมา" in events
 sys.exit(0 if ok else 1)

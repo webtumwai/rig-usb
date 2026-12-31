@@ -56,6 +56,8 @@ CREATE_AI = Path(os.environ.get("CREATE_AI_DIR", r"E:\TM_Code\Create-ai" if WIND
 COMFY_QUEUE = "http://127.0.0.1:8188/queue"  # (เดิม · คงไว้ให้โค้ดอื่นที่อ้างถึง)
 COMFY_PORTS = range(8188, 8196)  # ComfyUI ของ Create-ai: การ์ด N = พอร์ต 8188+N (รองรับสูงสุด 8 การ์ด)
 JOB_STALE = 600  # วินาทีที่งาน Create-ai ไม่มีความคืบหน้าแล้วถือว่าค้าง (ปล่อยการ์ดให้ขุด)
+IDENTIFY_SECONDS = 30   # ปุ่ม "หาการ์ดใบนี้": พัดลมใบนั้น 100% ใบอื่นช้าสุด นานเท่านี้แล้วคืนค่าเอง
+SLOTS_FILE = DATA / "gpu_slots.json"   # ชื่อการ์ดตาม PCI bus ที่เคยเห็น → ใบที่หลุดยังขึ้นชื่อรุ่นในแผนผังหลังเปิดโปรแกรมใหม่
 LOST_RETRY = 120     # วินาที: มีการ์ดหลุดแล้ว miner ปิดตัว → ลองเริ่มใหม่ด้วยใบที่เหลือทุกเท่านี้ (แม้ปิด watchdog ไว้)
 OFFLINE_ALERT = 300  # วินาที: เครื่องลูกเงียบนานเท่านี้ → แจ้ง Telegram (เครื่องแม่เท่านั้น)
 RESUME_DELAY = 60  # วินาทีที่ AI ต้องว่างต่อเนื่องก่อนกลับมาขุด (งาน AI มีช่วงเว้นสั้นๆ ระหว่างขั้น)
@@ -266,7 +268,8 @@ class State:
         self.oc_reset_for_ai = False  # คืนค่า OC ให้ AI แล้ว → ตอนกลับมาขุดต้องใส่ OC ใหม่
         self.gpus_seen = False
         self.lost: dict[str, str] = {}        # การ์ดที่หลุดอยู่ตอนนี้ {bus: ข้อความจาก nvidia-smi}
-        self.gpu_names: dict[str, str] = {}   # ชื่อการ์ดตาม bus ที่เคยเห็น (ใบที่หลุดไม่มีชื่อใน nvidia-smi แล้ว)
+        self.gpu_names: dict[str, str] = load_json(SLOTS_FILE, {})  # ชื่อการ์ดตาม bus ที่เคยเห็น (ใบที่หลุดไม่มีชื่อใน nvidia-smi แล้ว)
+        self.identify: dict = {}              # {"bus": "04:00.0", "until": epoch} ระหว่างกดหาการ์ด
         self.lost_try = 0.0
         self.notified: dict[str, float] = {}
         self.peer_alert: dict[str, dict] = {}
@@ -616,8 +619,13 @@ class State:
     def _lost_gpus(self) -> None:
         """31/12/2026 (เจ้าของ): การ์ดหลุด 1 ใบ ทั้งเครื่องไม่ควรหยุดขุด → ซ่อนใบนั้นจาก miner แล้วขุดต่อด้วยใบที่เหลือ
         + แจ้ง Telegram · การ์ดกลับมา (หลังรีบูต/ซ่อม) → ขุดครบทุกใบเหมือนเดิมเอง"""
-        for g in self.gpus:
-            self.gpu_names[bus_key(g.get("pci_bus_id"))] = str(g.get("name", "")).replace("NVIDIA GeForce ", "")
+        names = {bus_key(g.get("pci_bus_id")): str(g.get("name", "")).replace("NVIDIA GeForce ", "") for g in self.gpus}
+        if any(self.gpu_names.get(b) != n for b, n in names.items()):
+            self.gpu_names.update(names)
+            try:
+                save_json(SLOTS_FILE, self.gpu_names)
+            except OSError:
+                pass
         lost = dict(gpumod.LOST) if not getattr(self, "gpus_fail", 0) else self.lost  # อ่านไม่ได้รอบนี้ = ใช้ค่าเดิม
         # 31/12/2026 (Ergo2 จริง): การ์ดที่หลุดบัสทำให้ OpenCL ของไดรเวอร์พังทั้งชุด ซ่อนด้วย CUDA_VISIBLE_DEVICES แล้วก็ยัง
         # exit 1 · ลองถอดใบนั้นออกจาก PCI (nvidia-smi drain + sysfs remove) → ถอดได้แต่ไดรเวอร์ค้าง โปรเซสค้างในเคอร์เนล
@@ -666,6 +674,55 @@ class State:
                 self.miner.start(self.resolve_fs(self.active_fs()), self.worker(), ids)
         except Exception as e:  # noqa: BLE001
             self.event("danger", f"เริ่ม miner หลังการ์ดหลุดไม่ได้: {e}")
+
+    # ---------- แผนผังการ์ด + หาการ์ด ----------
+    @staticmethod
+    def _bus_order(bus: str) -> tuple:
+        try:
+            return tuple(int(x, 16) for x in bus.replace(".", ":").split(":"))
+        except ValueError:
+            return (999,)
+
+    def layout(self, gpus: list[dict]) -> list[dict]:
+        """การ์ดทุกใบเรียงตาม PCI bus (ปกติ = ลำดับช่องจาก CPU ออกไป) รวมใบที่หลุด (ไม่มีในผล nvidia-smi แล้ว)"""
+        slots = {}
+        for g in gpus:
+            b = bus_key(g.get("pci_bus_id"))
+            slots[b] = {"bus": b, "index": g.get("index"), "name": str(g.get("name", "")).replace("NVIDIA GeForce ", ""),
+                        "temp": g.get("temperature_gpu"), "fan": g.get("fan_speed"), "power": g.get("power_draw"),
+                        "plimit": g.get("power_limit"), "hashrate": g.get("hashrate", 0.0), "role": g.get("role"),
+                        "lost": False}
+        for b, why in self.lost.items():
+            slots.setdefault(b, {"bus": b, "index": None, "name": self.gpu_names.get(b) or "การ์ด", "lost": True, "why": why})
+        return [slots[b] for b in sorted(slots, key=self._bus_order)]
+
+    def identify_start(self, bus: str) -> None:
+        if WINDOWS:
+            raise ValueError("Windows สั่งพัดลมผ่าน nvidia-smi ไม่ได้ — ใช้ได้บนเครื่องแฟลช (Linux)")
+        if not gpumod.is_admin():
+            raise ValueError("ต้องรันด้วยสิทธิ์ root จึงจะสั่งพัดลมได้")
+        bus = bus_key(bus)
+        g = next((x for x in self.gpus if bus_key(x.get("pci_bus_id")) == bus), None)
+        if not g:
+            raise ValueError("ไม่พบการ์ดใบนี้ (ใบที่หลุดสั่งพัดลมไม่ได้ — หาใบนี้ได้หลังรีบูตก่อนเริ่มขุด)")
+        from . import nvml_oc
+        for x in self.gpus:
+            nvml_oc.set_fan_quiet(x["pci_bus_id"], 100 if bus_key(x.get("pci_bus_id")) == bus else 30)
+        self.identify = {"bus": bus, "until": time.time() + IDENTIFY_SECONDS}
+        self.event("info", f"หาการ์ด: พัดลม {g.get('name', '').replace('NVIDIA GeForce ', '')} (PCI {bus}) หมุน 100% "
+                           f"ใบอื่นช้าสุด {IDENTIFY_SECONDS} วินาที")
+
+    def _identify_end(self) -> None:
+        """คืนพัดลม: ให้การ์ดคุมเอง แล้วถ้าตั้ง FAN ใน OC ไว้ ใส่ค่า OC กลับ · autofan รอบถัดไปคุมต่อเอง"""
+        from . import nvml_oc
+        self.identify = {}
+        for x in self.gpus:
+            nvml_oc.set_fan_quiet(x["pci_bus_id"], None)
+        getattr(self, "fan_cmd", {}).clear()
+        if str(self.oc().get("FAN") or "").strip():
+            for line in apply_oc(self):
+                self.event("oc", line)
+        self.event("info", "หาการ์ดเสร็จ — คืนพัดลมตามเดิมแล้ว")
 
     def _farm_alerts(self) -> None:
         """เครื่องแม่: เครื่องลูกเงียบเกิน OFFLINE_ALERT / ประกาศว่ามีการ์ดหลุด → แจ้ง Telegram (ครั้งเดียวต่อเหตุการณ์)"""
@@ -956,6 +1013,10 @@ class State:
         """Linux: คุมพัดลมตามอุณหภูมิเป้าหมายแบบ HiveOS autofan (ENABLED/TARGET_TEMP/MIN_FAN/MAX_FAN ใน autofan.conf)
         ทุกรอบ loop (3 วิ) ขยับทีละนิด: ร้อนกว่าเป้า → เพิ่มเร็ว · เย็นกว่าเป้า → ลดช้า ๆ (กันพัดลมแกว่ง)"""
         from . import nvml_oc
+        if self.identify:
+            if time.time() < self.identify["until"]:
+                return                      # กำลังหาการ์ด: ปล่อยพัดลมตามที่ตั้งไว้ ไม่ให้ autofan แย่ง
+            self._identify_end()
         def num(k, d):
             try:
                 return float(af.get(k) or d)
@@ -1121,6 +1182,9 @@ class State:
                    if self.ai_last_busy else 0, "roles": ROLES},
             "stats": st,
             "gpus": gpus,
+            "layout": self.layout(gpus),
+            "identify": {"bus": self.identify["bus"], "left": max(0, int(self.identify["until"] - time.time()))}
+            if self.identify else None,
             "power": sum((g.get("power_draw") or 0) for g in self.gpus),
             "fs": fs,
             "watchdog": {"enabled": rig.get("WD_ENABLED") == "1", "low_since": self.low_since},
@@ -1453,6 +1517,8 @@ class Handler(BaseHTTPRequestHandler):
                     s.stop_mining()
                 elif path == "/api/miner/restart":
                     s.restart_mining()
+                elif path == "/api/gpu/identify":
+                    s.identify_start(str(body.get("bus") or ""))
                 elif path == "/api/gpu/role":
                     s.set_role(str(body.get("bus") or ""), str(body.get("role") or ""))
                 elif path == "/api/miner/install":

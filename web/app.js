@@ -123,7 +123,48 @@ function render() {
   renderRest(s, on);
 }
 
+// แผนผังการ์ด (31/12/2026): เรียงตาม PCI bus = ช่องจาก CPU ออกไป · ใบที่หลุดยังอยู่ในช่องเดิมเป็นสีแดง
+function renderLayout(s) {
+  const L = s.layout || [], box = $('#slots');
+  if (!box) return;
+  const lost = L.filter(g => g.lost).length, hot = L.filter(g => !g.lost && g.temp >= 80).length;
+  const info = $('#layoutInfo');
+  info.textContent = lost ? `⚠ การ์ดหลุด ${lost} ใบ` : hot ? `ร้อน ≥80° ${hot} ใบ` : L.length ? `${L.length} ใบ · ปกติ` : '';
+  info.className = lost ? 'bad' : hot ? 't-warm' : 'muted';
+  const canFind = (s.rig.platform || 'windows') !== 'windows' && s.rig.admin;
+  const finding = s.identify && s.identify.left > 0 ? s.identify : null;
+  box.innerHTML = L.length ? L.map((g, i) => {
+    const cls = g.lost ? 'lost' : g.temp >= 80 ? 'hot' : '';
+    const me = finding && finding.bus === g.bus;
+    const body = g.lost
+      ? `<div class="slot-state">หลุด</div><div class="slot-why" title="${esc(g.why)}">${esc(g.why || 'nvidia-smi ติดต่อการ์ดใบนี้ไม่ได้')}</div>`
+      : `<div class="slot-stats"><span class="${tclass(g.temp)}">${n0(g.temp)}°</span><span>พัดลม ${n0(g.fan)}%</span><span>${n0(g.power)} W</span></div>`
+        + `<div class="slot-hr">${s.miner.running && g.role !== 'ai' && g.hashrate ? fmtHash(g.hashrate) : '—'}</div>`;
+    const find = canFind && !g.lost
+      ? `<button class="btn small" data-find="${esc(g.bus)}"${finding ? ' disabled' : ''}>${me ? `🌀 กำลังหมุน… ${finding.left} วิ` : '🔍 หาการ์ดใบนี้'}</button>` : '';
+    return `<div class="slot ${cls}${me ? ' finding' : ''}">
+      <div class="slot-pos"><span>ช่อง ${i + 1}</span><span>${i === 0 ? 'ใกล้ CPU' : i === L.length - 1 ? 'ไกล CPU' : ''}</span></div>
+      <div class="slot-fans" aria-hidden="true"><i></i><i></i></div>
+      <div class="slot-name">${esc(g.name)}</div>
+      <div class="slot-pci">PCI ${esc(g.bus)}${g.index != null ? ` · GPU${g.index}` : ''}</div>
+      ${body}${find}</div>`;
+  }).join('') : '<div class="muted">ไม่พบ GPU NVIDIA</div>';
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-find]'); if (!b) return;
+  b.disabled = true;
+  try { await api('/api/gpu/identify', { bus: b.dataset.find }); toast('พัดลมใบนี้หมุน 100% ใบอื่นช้าสุด 30 วินาที — ดูที่เครื่องว่าใบไหนดังที่สุด'); refresh(); }
+  catch (err) { toast(err.message, true); b.disabled = false; }
+});
+document.addEventListener('click', e => {   // ป้าย "การ์ดหลุด" ของเครื่องนี้ในแท็บฟาร์ม → ไปที่แผนผังการ์ด
+  const a = e.target.closest('[data-goto]'); if (!a) return;
+  e.preventDefault();
+  $(`#tabs button[data-tab="${CSS.escape(a.dataset.goto)}"]`)?.click();
+  $('#layoutPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
 function renderRest(s, on) {
+  renderLayout(s);
   $('#events').innerHTML = s.events.map(e => `<li class="${esc(e.level)}"><time>${new Date(e.t * 1000).toLocaleTimeString('th-TH')}</time>${esc(e.msg)}</li>`).join('') || '<li class="muted">ยังไม่มีเหตุการณ์</li>';
 
   const alerts = [];
@@ -554,7 +595,7 @@ async function loadFarm() {
     const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
     return `<tr class="${r.online ? '' : 'offline'}">
       <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}${chip}${verChip}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
-      <td class="st"><span class="badge ${cls}">${label}</span>${(r.lost || []).length && r.online ? `<span class="chip bad" title="${esc(r.lost.join(' · '))} — ขุดต่อด้วยใบที่เหลือแล้ว · รีบูต/เช็ค riser">⚠ การ์ดหลุด ${r.lost.length}</span>` : ''}</td>
+      <td class="st"><span class="badge ${cls}">${label}</span>${(r.lost || []).length && r.online ? `<a class="chip bad lostchip" href="${esc(url || '#overview')}"${url ? '' : ' data-goto="overview"'} title="${esc(r.lost.join(' · '))} — กดเพื่อดูแผนผังการ์ดของเครื่องนี้">⚠ การ์ดหลุด ${r.lost.length} · ดูแผนผัง</a>` : ''}</td>
       <td class="r hr" data-l="Hashrate">${r.running && r.online ? fmtHash(r.hashrate) : '—'}</td>
       <td data-l="เหรียญ">${esc([r.coin, r.algo].filter(Boolean).join(' · ') || '—')}</td>
       <td class="r" data-l="GPU">${r.gpus ?? '—'}</td>
