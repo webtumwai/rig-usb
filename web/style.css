@@ -162,3 +162,16 @@ a.lostchip{text-decoration:none;cursor:pointer}
 .rigmap-open{margin-left:auto;color:var(--blue);text-decoration:none}
 .rigmap-err{margin:10px 14px 12px}
 .rigmap .chip.small{font-size:11px;padding:2px 8px;color:var(--red)}
+/* อัปเดตเครื่องลูก: ปุ่มข้างชื่อ + แถบความคืบหน้า */
+.farm button.upd-chip{font:inherit;font-size:11px;margin-left:6px;cursor:pointer;color:var(--accent);border-color:var(--accent);background:rgba(245,180,0,.08)}
+.farm button.upd-chip:hover{background:rgba(245,180,0,.2)}
+.farm button.upd-chip.running{color:var(--blue);border-color:var(--blue);cursor:default}
+.updrow td{background:var(--panel2);padding:8px 14px}
+.upd{display:flex;align-items:center;gap:10px;flex-wrap:wrap;white-space:normal}
+.upd-bar{flex:1 1 220px;max-width:420px;height:10px;border-radius:6px;background:var(--bg);border:1px solid var(--line);overflow:hidden}
+.upd-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),#ffd25a);transition:width .8s ease}
+.updrow.ok .upd-bar i{background:var(--green)}.updrow.fail .upd-bar i{background:var(--red)}
+.upd-pct{font-variant-numeric:tabular-nums;font-weight:600;min-width:3.2em}
+.upd-text{font-size:13px}.updrow.ok .upd-text{color:var(--green)}.updrow.fail .upd-text{color:#ffb3ae}
+@media (prefers-reduced-motion:no-preference){.updrow.run .upd-bar i{background-size:40px 100%;background-image:repeating-linear-gradient(45deg,var(--accent) 0 10px,#ffd25a 10px 20px);animation:updStripe 1s linear infinite}
+@keyframes updStripe{to{background-position:40px 0}}}

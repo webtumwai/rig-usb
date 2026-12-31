@@ -273,7 +273,7 @@ class Parent:
                 continue
             code, j = call(p, "/api/system/update", {"files": files, "version": ver}, key=key, password=pw, timeout=60)
             ok = code == 200 and j.get("ok") is not False
-            out.append({"id": rid, "rig": name, "ok": ok,
+            out.append({"id": rid, "rig": name, "ok": ok, "version": ver,
                         "msg": f"ติดตั้งรุ่น {ver} แล้ว · กำลังรีสตาร์ต" if ok else
                         ("แฟลชรุ่นนี้ยังไม่มีระบบอัปเดต — เขียนแฟลชใหม่ครั้งเดียว" if code in (404, 401, 403) else
                          f"ไม่สำเร็จ: {j.get('error') or code}")})

@@ -602,13 +602,85 @@ refresh().then(() => { const t = location.hash.slice(1); if (t) $(`#tabs button[
 const FARM_STATE = { mining: ['on', 'กำลังขุด'], stopped: ['off', 'หยุด'], hot: ['off', 'ร้อนเกิน · หยุด'],
   waiting: ['wait', 'พักขุด'], no_fs: ['wait', 'ยังไม่มี flight sheet'] };
 const PLAT = { windows: 'Windows', usb: 'USB', linux: 'Linux' };
-let farmLib = null, farmFsLoaded = false;
+let farmLib = null, farmFsLoaded = false, farmRowsLast = [];
+// อัปเดตโปรแกรมเครื่องลูก (31/12/2026): แถบความคืบหน้า ส่งไฟล์ → เครื่องลูกรีสตาร์ต → ยืนยันว่ากลับมาออนไลน์ด้วยรุ่นใหม่จริง
+const farmUpd = {};   // rig id → {state: run|ok|fail, pct, text, ver, t0, sent}
+const UPD_TIMEOUT = 180;   // วินาที: เครื่องไม่กลับมาด้วยรุ่นใหม่ในเวลานี้ = ไม่สำเร็จ
+function updChip(r) {
+  const u = farmUpd[r.id];
+  if (u && u.state === 'run') return `<button class="chip upd-chip running" disabled>⏳ กำลังอัปเดต…</button>`;
+  if (u && u.state === 'ok') return `<span class="chip ok">✅ อัปเดตแล้ว</span>`;
+  return `<button class="chip bad upd-chip" data-update="${esc(r.id)}" title="โปรแกรมรุ่น ${esc(r.ver)} · เครื่องแม่ ${esc(farmLib.version)} — กดเพื่อส่งรุ่นใหม่ไปติดตั้ง">⬆ มีรุ่นใหม่ · กดอัปเดต</button>`;
+}
+function updRow(id) {
+  const u = farmUpd[id]; if (!u) return '';
+  return `<tr class="updrow ${u.state}"><td colspan="11"><div class="upd" id="upd-${esc(id)}">
+    <div class="upd-bar"><i style="width:${u.pct}%"></i></div><span class="upd-pct">${Math.round(u.pct)}%</span><span class="upd-text">${esc(u.text)}</span>
+    ${u.state !== 'run' ? `<button class="btn small" data-upd-close="${esc(id)}">ปิด</button>` : ''}</div></td></tr>`;
+}
+function paintUpd(id) {   // ขยับแถบโดยไม่วาดตารางใหม่ทั้งตาราง
+  const u = farmUpd[id], el = document.getElementById('upd-' + id);
+  if (!u || !el) return;
+  el.querySelector('.upd-bar i').style.width = u.pct + '%';
+  el.querySelector('.upd-pct').textContent = Math.round(u.pct) + '%';
+  el.querySelector('.upd-text').textContent = u.text;
+}
+async function startUpdate(id) {
+  const r0 = farmRowsLast.find(x => x.id === id) || {};
+  farmUpd[id] = { state: 'run', pct: 4, text: `กำลังส่งโปรแกรมไปที่ ${r0.worker || id}…`, t0: Date.now() / 1000, oldVer: r0.ver };
+  loadFarm();
+  try {
+    const res = await api('/api/farm/update', { rigs: [id] });
+    const x = (res.results || [])[0] || {};
+    if (!x.ok) throw new Error(x.msg || 'ส่งไม่สำเร็จ');
+    Object.assign(farmUpd[id], { pct: 40, ver: x.version, sent: Date.now() / 1000,
+      text: `ติดตั้งไฟล์รุ่น ${x.version} แล้ว · รอเครื่องรีสตาร์ตและกลับมาออนไลน์…` });
+  } catch (e) {
+    Object.assign(farmUpd[id], { state: 'fail', pct: 100, text: `❌ ไม่สำเร็จ: ${e.message}` });
+  }
+  loadFarm();
+}
+setInterval(() => {
+  const now = Date.now() / 1000;
+  let any = false;
+  for (const [id, u] of Object.entries(farmUpd)) {
+    if (u.state !== 'run') continue;
+    any = true;
+    if (!u.sent) {   // ช่วงส่งไฟล์: เครื่องลูกตรวจไฟล์ Python ทั้งชุดก่อนตอบ (~30–60 วิ)
+      const el = now - u.t0;
+      u.pct = Math.min(36, 4 + el * 0.6);
+      u.text = `กำลังส่งไฟล์และให้เครื่องลูกตรวจไฟล์ก่อนติดตั้ง… (${Math.round(el)} วิ)`;
+      paintUpd(id); continue;
+    }
+    const r = farmRowsLast.find(x => x.id === id);
+    const back = r && r.online && r.ver === u.ver && (r.seen || 0) > u.sent + 2;
+    if (back) {
+      Object.assign(u, { state: 'ok', pct: 100, text: `✅ ติดตั้งสำเร็จ — ${r.worker} กลับมาออนไลน์ด้วยรุ่น ${u.ver} แล้ว${r.running ? ' · กำลังขุด' : r.state === 'waiting' ? ' · รอเริ่มขุด' : ''}` });
+      toast(`✅ ${r.worker}: อัปเดตเป็นรุ่น ${u.ver} สำเร็จ`);
+      loadFarm();
+    } else if (now - u.sent > UPD_TIMEOUT) {
+      Object.assign(u, { state: 'fail', pct: 100, text: `❌ ${r?.worker || id} ไม่กลับมาด้วยรุ่นใหม่ภายใน ${UPD_TIMEOUT / 60} นาที — กด 🩺 ดู log หรือรีบูตเครื่องนั้น` });
+      loadFarm();
+    } else {
+      const el = now - u.sent;
+      u.pct = Math.min(95, 40 + el * 0.9);
+      u.text = r && !r.online ? `เครื่องกำลังรีสตาร์ต… (${Math.round(el)} วิ)` : `รอเครื่องกลับมาด้วยรุ่น ${u.ver}… (${Math.round(el)} วิ)`;
+      paintUpd(id);
+    }
+  }
+  if (any && Math.round(now) % 2 === 0) loadFarm();   // ระหว่างอัปเดต ถามตารางฟาร์มถี่ขึ้น (ทุก 2 วิ)
+}, 1000);
+document.addEventListener('click', e => {
+  const c = e.target.closest('[data-upd-close]'); if (!c) return;
+  delete farmUpd[c.dataset.updClose]; loadFarm();
+});
 const farmTune = {};   // rig id → สถานะ AI/จูน ล่าสุด
 async function loadFarm() {
   let f; try { f = await api('/api/farm'); } catch (e) { return; }
   if (!farmLib) { try { farmLib = await api('/api/farm/library'); } catch { farmLib = { parent: false, items: [] }; } }
   document.body.classList.toggle('is-parent', !!farmLib.parent && !RIG_VIEW);
   const rows = f.rows || [], on = rows.filter(r => r.online);
+  farmRowsLast = rows;
   const off = rows.length - on.length, mining = on.filter(r => r.running);
   const badge = $('#farmBadge'); badge.hidden = !off; badge.textContent = off;
   if (currentTab !== 'farm') return;
@@ -635,7 +707,7 @@ async function loadFarm() {
     const noOta = child && farmLib.version && !r.ver;
     const old = child && farmLib.version && r.ver && r.ver !== farmLib.version;
     const verChip = noOta ? '<span class="chip bad" title="แฟลชรุ่นนี้ยังไม่มีระบบอัปเดตจากเครื่องแม่ — เขียนแฟลชรุ่นใหม่ 1 ครั้ง แล้วต่อไปกด ⬆ ได้เลย">📀 เขียนแฟลชใหม่ 1 ครั้ง</span>'
-      : old ? `<span class="chip bad" title="โปรแกรมรุ่น ${esc(r.ver)} · เครื่องแม่ ${esc(farmLib.version)}">⬆ มีรุ่นใหม่</span>` : '';
+      : old || farmUpd[r.id] ? updChip(r) : '';
     const t = farmTune[r.id];
     const acts = child && r.online ? `<td class="acts parent-only"><button class="btn" data-push="${esc(r.id)}">ส่ง</button><button class="btn auto" data-ai="${esc(r.id)}" ${t?.running ? 'disabled' : ''}>✨ AI</button><button class="btn" data-learn="${esc(r.id)}" title="เก็บค่า OC ที่เครื่องนี้ใช้อยู่เข้าคลังฟาร์ม">เก็บ OC</button><button class="btn" data-rename="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="เปลี่ยนชื่อเครื่องนี้ (ชื่อ worker ที่ pool เห็นด้วย)">✏️ ชื่อ</button>${old ? `<button class="btn auto" data-update="${esc(r.id)}" title="ส่งโปรแกรมรุ่นของเครื่องแม่ไปติดตั้ง">⬆</button>` : ''}<button class="btn" data-diag="${esc(r.id)}" title="ดู log ระบบ: การ์ดหลุด / error ของไดรเวอร์ / เน็ต">🩺</button><button class="btn red" data-reboot="${esc(r.id)}" data-name="${esc(r.worker || '')}" title="รีบูตเครื่องนี้">🔄</button></td>` : '<td class="parent-only"></td>';
     const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
@@ -649,7 +721,7 @@ async function loadFarm() {
       <td class="r" data-l="Power">${n0(r.power)} W</td>
       <td class="r" data-l="Shares">${r.accepted ?? 0} / ${r.rejected ?? 0}</td>
       <td class="r" data-l="ขุดมา">${r.running && r.online ? fmtDur(r.mining_for) : '—'}</td>
-      <td class="r muted" data-l="ล่าสุด">${seen}</td>${acts}</tr>${tuneRow}`;
+      <td class="r muted" data-l="ล่าสุด">${seen}</td>${acts}</tr>${tuneRow}${updRow(r.id)}`;
   }).join('') || '<tr><td colspan="11" class="muted">ยังไม่พบเครื่องอื่น</td></tr>';
   if (farmLib.parent && !RIG_VIEW) farmParentExtras(rows);
   loadEarnings();
@@ -733,8 +805,7 @@ document.addEventListener('click', async e => {
       farmTune[b.dataset.ai] = { running: true, phase: r.from_library ? 'เริ่ม (ใช้ค่าจากคลังฟาร์ม)' : 'เริ่ม (สูตร Auto set)', progress: 0 };
       toast('✨ เริ่มตั้งค่าแล้ว — ดูความคืบหน้าในตาราง');
     } else if (b.dataset.update) {
-      const r = await api('/api/farm/update', { rigs: [b.dataset.update] });
-      toast(r.results.map(x => `${x.rig || x.id}: ${x.ok ? '✅' : '❌'} ${x.msg}`).join(' · '), !r.results.every(x => x.ok));
+      await startUpdate(b.dataset.update);
     } else if (b.dataset.reboot) {
       if (!confirm(`🔄 รีบูตเครื่อง ${b.dataset.name}?
 หยุดขุด แล้วเปิดใหม่เองใน ~1–2 นาที`)) return;
