@@ -60,6 +60,11 @@ JOB_STALE = 600  # วินาทีที่งาน Create-ai ไม่ม�
 IDENTIFY_SECONDS = 30   # ปุ่ม "หาการ์ดใบนี้": พัดลมใบนั้น 100% ใบอื่นช้าสุด นานเท่านี้แล้วคืนค่าเอง
 FARM_SLOTS_FILE = DATA / "farm_slots.json"   # เครื่องแม่จำการ์ดของแต่ละเครื่องลูก {farm id: {bus: ชื่อรุ่น}} → ใบที่หายขึ้นแดง
 SLOTS_FILE = DATA / "gpu_slots.json"   # ชื่อการ์ดตาม PCI bus ที่เคยเห็น → ใบที่หลุดยังขึ้นชื่อรุ่นในแผนผังหลังเปิดโปรแกรมใหม่
+HEAT_MARGIN = 3        # °C ต่ำกว่า CRITICAL_TEMP: ใบไหนถึงตรงนี้ ลดไฟใบนั้นเอง (ไม่ต้องรอตัดทั้งเครื่อง)
+HEAT_STEP = 10         # วัตต์ที่ลดต่อครั้ง · ห่างกันอย่างน้อย HEAT_EVERY วินาทีต่อใบ
+HEAT_EVERY = 30
+COOL_RESUME = 120      # ถูกตัดเพราะร้อนแล้ว เย็นกว่า CRITICAL_TEMP-15 ต่อเนื่องเท่านี้ → กลับมาขุดเอง
+COOL_MAX_RESUMES = 3   # ตัดซ้ำเกินนี้ใน 1 ชม. = หยุดจริง รอคนดู
 LOST_RETRY = 120     # วินาที: มีการ์ดหลุดแล้ว miner ปิดตัว → ลองเริ่มใหม่ด้วยใบที่เหลือทุกเท่านี้ (แม้ปิด watchdog ไว้)
 OFFLINE_ALERT = 300  # วินาที: เครื่องลูกเงียบนานเท่านี้ → แจ้ง Telegram (เครื่องแม่เท่านั้น)
 RESUME_DELAY = 60  # วินาทีที่ AI ต้องว่างต่อเนื่องก่อนกลับมาขุด (งาน AI มีช่วงเว้นสั้นๆ ระหว่างขั้น)
@@ -1223,13 +1228,77 @@ class State:
             crit = float(af.get("CRITICAL_TEMP") or 0)
         except ValueError:
             crit = 0
-        if not crit or not self.miner.running:
+        if not crit:
             return
+        if not self.miner.running:
+            self._cool_resume(crit)
+            return
+        self._heat_throttle(crit)
         hot = [g for g in self.gpus if (g.get("temperature_gpu") or 0) >= crit]
         if hot:
             self.critical_stop = True
+            self.cool_since = None
             self.stop_mining(f"GPU{hot[0]['index']} ร้อนถึง {hot[0]['temperature_gpu']:.0f}°C ≥ CRITICAL_TEMP {crit:.0f}°C")
-            self.event("danger", "หยุดขุดเพราะอุณหภูมิวิกฤต (autofan.conf) — กดเริ่มขุดใหม่เมื่อเย็นลงแล้ว")
+            stops = [t for t in getattr(self, "heat_stops", []) if time.time() - t < 3600] + [time.time()]
+            self.heat_stops = stops
+            if len(stops) > COOL_MAX_RESUMES:
+                self.event("danger", f"ตัดเพราะร้อน {len(stops)} ครั้งใน 1 ชม. — หยุดจริง รอคนดูที่เครื่อง (กดเริ่มขุดเองเมื่อแก้แล้ว)")
+                self.notify("heatstop", f"🔥 {self.worker()}: ตัดเพราะร้อน {len(stops)} ครั้งใน 1 ชม. หยุดขุดไว้ก่อน\n"
+                            "👉 เช็คการระบายอากาศ/ฝุ่น/พัดลมของการ์ด", cooldown=3600)
+            else:
+                self.event("danger", f"หยุดขุดเพราะอุณหภูมิวิกฤต — จะกลับมาขุดเองเมื่อเย็นกว่า {crit - 15:.0f}°C ครบ {COOL_RESUME // 60} นาที")
+
+    def _heat_throttle(self, crit: float) -> None:
+        """31/12/2026: ฟาร์มนี้ร้อนวนทีละใบ (แก้ใบหนึ่ง อีกใบขึ้น 85°C ตัดทั้งเครื่อง) → ใบไหนถึง CRITICAL_TEMP-3
+        ลด power limit ใบนั้นลง 10 W (ไม่ต่ำกว่าค่าต่ำสุดของการ์ด) แล้วจำลงโปรไฟล์ OC ที่ใช้อยู่ · ต้องเป็น root/Admin"""
+        if not gpumod.is_admin():
+            return
+        last = getattr(self, "heat_last", {})
+        self.heat_last = last
+        for g in self.gpus:
+            t, i = g.get("temperature_gpu") or 0, g.get("index")
+            pl, lo = g.get("power_limit"), g.get("power_min_limit") or 100
+            if t < crit - HEAT_MARGIN or not pl or time.time() - last.get(i, 0) < HEAT_EVERY:
+                continue
+            new = int(max(lo, pl - HEAT_STEP))
+            if new >= pl:
+                continue
+            last[i] = time.time()
+            ok, msg = gpumod._run(["-i", str(i), "-pl", str(new)])
+            if not ok:
+                self.event("warn", f"ลดไฟ GPU{i} ไม่สำเร็จ: {msg[:120]}")
+                continue
+            self.event("oc", f"GPU{i} ร้อน {t:.0f}°C → ลด power limit {pl:.0f} → {new} W (กันตัดทั้งเครื่องที่ {crit:.0f}°C)")
+            prof = next((x for x in self.oc_profiles if x["id"] == self.settings.get("oc_applied")), None)
+            if prof is not None:   # จำค่าใหม่ ให้รีสตาร์ต/เปิดเครื่องใหม่แล้วไม่กลับไปร้อนอีก
+                vals = str(prof.get("PLIMIT") or "").split()
+                n = max(len(self.gpus), i + 1)
+                vals = (vals + [vals[-1] if vals else str(int(pl))] * n)[:n] if len(vals) < n else vals
+                vals[i] = str(new)
+                prof["PLIMIT"] = " ".join(vals)
+                self.save_oc_profiles()
+                try:
+                    hiveconf.write_conf(HIVE / "nvidia-oc.conf", {"PLIMIT": prof["PLIMIT"]})
+                except OSError:
+                    pass
+
+    def _cool_resume(self, crit: float) -> None:
+        """ถูกตัดเพราะร้อน → เย็นกว่า CRITICAL_TEMP-15 ต่อเนื่อง COOL_RESUME วินาที → เริ่มขุดเอง (ไม่เกิน COOL_MAX_RESUMES ครั้ง/ชม.)"""
+        if not self.critical_stop or len([t for t in getattr(self, "heat_stops", []) if time.time() - t < 3600]) > COOL_MAX_RESUMES:
+            return
+        temps = [g.get("temperature_gpu") or 0 for g in self.gpus]
+        if not temps or max(temps) >= crit - 15:
+            self.cool_since = None
+            return
+        if not getattr(self, "cool_since", None):
+            self.cool_since = time.time()
+            return
+        if time.time() - self.cool_since >= COOL_RESUME:
+            self.cool_since = None
+            try:
+                self.start_mining(f"เย็นลงแล้ว (สูงสุด {max(temps):.0f}°C)")
+            except Exception as e:  # noqa: BLE001
+                self.event("danger", f"กลับมาขุดหลังเย็นลงไม่ได้: {e}")
 
     def _fan_control(self, af: dict) -> None:
         """Linux: คุมพัดลมตามอุณหภูมิเป้าหมายแบบ HiveOS autofan (ENABLED/TARGET_TEMP/MIN_FAN/MAX_FAN ใน autofan.conf)
