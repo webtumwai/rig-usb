@@ -153,3 +153,12 @@ a.lostchip{text-decoration:none;cursor:pointer}
   .slot.finding .slot-fans i{animation:fanSpin .6s linear infinite;border-top-color:var(--accent)}
   @keyframes fanSpin{to{transform:rotate(360deg)}}
 }
+/* แผนผังทุกเครื่องในฟาร์ม */
+.rigmap{border-top:1px solid var(--line)}
+.rigmap:first-child{border-top:0}
+.rigmap-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px 0}
+.rigmap-name{font-weight:700;font-size:15px;color:var(--text);text-decoration:none}
+.rigmap-name:hover{color:var(--accent)}
+.rigmap-open{margin-left:auto;color:var(--blue);text-decoration:none}
+.rigmap-err{margin:10px 14px 12px}
+.rigmap .chip.small{font-size:11px;padding:2px 8px;color:var(--red)}

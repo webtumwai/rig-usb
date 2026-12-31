@@ -57,6 +57,7 @@ COMFY_QUEUE = "http://127.0.0.1:8188/queue"  # (เดิม · คงไว้�
 COMFY_PORTS = range(8188, 8196)  # ComfyUI ของ Create-ai: การ์ด N = พอร์ต 8188+N (รองรับสูงสุด 8 การ์ด)
 JOB_STALE = 600  # วินาทีที่งาน Create-ai ไม่มีความคืบหน้าแล้วถือว่าค้าง (ปล่อยการ์ดให้ขุด)
 IDENTIFY_SECONDS = 30   # ปุ่ม "หาการ์ดใบนี้": พัดลมใบนั้น 100% ใบอื่นช้าสุด นานเท่านี้แล้วคืนค่าเอง
+FARM_SLOTS_FILE = DATA / "farm_slots.json"   # เครื่องแม่จำการ์ดของแต่ละเครื่องลูก {farm id: {bus: ชื่อรุ่น}} → ใบที่หายขึ้นแดง
 SLOTS_FILE = DATA / "gpu_slots.json"   # ชื่อการ์ดตาม PCI bus ที่เคยเห็น → ใบที่หลุดยังขึ้นชื่อรุ่นในแผนผังหลังเปิดโปรแกรมใหม่
 LOST_RETRY = 120     # วินาที: มีการ์ดหลุดแล้ว miner ปิดตัว → ลองเริ่มใหม่ด้วยใบที่เหลือทุกเท่านี้ (แม้ปิด watchdog ไว้)
 OFFLINE_ALERT = 300  # วินาที: เครื่องลูกเงียบนานเท่านี้ → แจ้ง Telegram (เครื่องแม่เท่านั้น)
@@ -723,6 +724,91 @@ class State:
             for line in apply_oc(self):
                 self.event("oc", line)
         self.event("info", "หาการ์ดเสร็จ — คืนพัดลมตามเดิมแล้ว")
+
+    @property
+    def farm_slots(self) -> dict:
+        if not hasattr(self, "_farm_slots"):
+            self._farm_slots = load_json(FARM_SLOTS_FILE, {})
+            self._farm_slots_lock = threading.Lock()
+        return self._farm_slots
+
+    def forget_slot(self, rid: str, bus: str) -> None:
+        """ปุ่ม "ลืมใบนี้": การ์ดที่ถอดออกจากเครื่องลูกโดยตั้งใจ → ไม่ขึ้นแดงอีก"""
+        _ = self.farm_slots
+        with self._farm_slots_lock:
+            if self.farm_slots.get(rid, {}).pop(bus_key(bus), None) is None:
+                raise ValueError("ไม่พบการ์ดใบนี้ในรายการที่จำไว้")
+            save_json(FARM_SLOTS_FILE, self.farm_slots)
+        self._layouts_cache = None
+        self.event("info", f"ฟาร์ม: ลืมการ์ด PCI {bus_key(bus)} ของเครื่อง {rid} แล้ว (ถอดออกแล้ว)")
+
+    def farm_layouts(self) -> dict:
+        """แผนผังการ์ดของทุกเครื่องในฟาร์ม (ภาพรวมของเครื่องแม่) · เครื่องลูกรุ่นเก่าที่ยังไม่มี "layout" → สร้างจากรายการ gpus
+        ถามเครื่องลูกพร้อมกันทุกเครื่อง (timeout 6 วิ) · จำผลไว้ 8 วิ (หน้าเว็บถามทุก 10 วิ หลายหน้าก็ไม่ถามซ้ำ)"""
+        cache = getattr(self, "_layouts_cache", None)
+        if cache and time.time() - cache[0] < 8:
+            return cache[1]
+        farm, parent = getattr(self, "farm", None), getattr(self, "parent", None)
+        _ = self.farm_slots   # โหลดไฟล์ + lock ก่อนแยกเธรด
+        snap = self.snapshot()
+        rows = [{"id": farm.id if farm else "", "worker": self.worker(), "self": True, "online": True,
+                 "state": self.farm_summary()["state"], "platform": plat.PLATFORM, "ip": "",
+                 "can_find": not WINDOWS and gpumod.is_admin(), "layout": snap["layout"], "identify": snap["identify"]}]
+        peers = []
+        if farm:
+            with farm.lock:
+                peers = [dict(x) for x in farm.peers.values()]
+
+        def one(pr: dict) -> dict:
+            row = {"id": pr["id"], "worker": pr.get("worker") or pr["ip"], "self": False, "ip": pr["ip"], "ver": pr.get("ver") or "",
+                   "platform": pr.get("platform"), "state": pr.get("state"), "layout": [], "identify": None,
+                   "online": time.time() - pr["seen"] <= FARM_OFFLINE_AFTER, "can_find": False}
+            if not row["online"]:
+                row["error"] = "ออฟไลน์"
+                return row
+            key, pw = parent.auth_for(pr) if parent else ("", (self.settings.get("farm_secrets") or {}).get(pr["id"], ""))
+            if not key and not pw:
+                row["error"] = "ยังไม่ได้จับคู่ — เปิดหน้าเครื่องนี้แล้วใส่รหัสครั้งแรก"
+                return row
+            code, j = farmctl.call(pr, "/api/state", key=key, password=pw, timeout=6)
+            if code != 200 or not isinstance(j, dict):
+                row["error"] = "ถามเครื่องนี้ไม่ตอบ (หน้าควบคุมอาจค้าง)" if code == 0 else f"ถามไม่ได้ ({code})"
+                return row
+            lay = j.get("layout")
+            if lay is None:   # แฟลชรุ่นเก่า: ไม่มี layout/ใบที่หลุด → เรียงจาก gpus เท่าที่เห็น
+                gl = sorted(j.get("gpus") or [], key=lambda g: self._bus_order(bus_key(g.get("pci_bus_id"))))
+                lay = [{"bus": bus_key(g.get("pci_bus_id")), "index": g.get("index"),
+                        "name": str(g.get("name", "")).replace("NVIDIA GeForce ", ""), "temp": g.get("temperature_gpu"),
+                        "fan": g.get("fan_speed"), "power": g.get("power_draw"), "hashrate": g.get("hashrate", 0.0),
+                        "role": g.get("role"), "lost": False} for g in gl]
+                row["old"] = True
+            # ใบที่เคยเห็นแต่หายไป (หลุดจนไดรเวอร์มองไม่เห็น / ถอดออก / แฟลชรุ่นเก่าที่ไม่ส่งใบหลุด) → แดง "ไม่พบ"
+            with self._farm_slots_lock:
+                known = self.farm_slots.setdefault(pr["id"], {})
+                before = dict(known)
+                known.update({x["bus"]: x["name"] for x in lay if x.get("name")})
+                if known != before:
+                    try:
+                        save_json(FARM_SLOTS_FILE, self.farm_slots)
+                    except OSError:
+                        pass
+            present = {x["bus"] for x in lay}
+            lay = sorted(lay + [{"bus": b, "index": None, "name": n, "lost": True, "missing": True,
+                                 "why": "ไม่พบการ์ดใบนี้ — หลุดจากบัส หรือถอดออกแล้ว"}
+                                for b, n in known.items() if b not in present],
+                         key=lambda x: self._bus_order(x["bus"]))
+            rig = j.get("rig") or {}
+            row.update(layout=lay, identify=j.get("identify"), running=(j.get("miner") or {}).get("running"),
+                       can_find=rig.get("platform") not in (None, "windows") and bool(rig.get("admin")) and "layout" in j)
+            return row
+
+        if peers:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
+                rows += sorted(ex.map(one, peers), key=lambda r: (r["worker"] or "").lower())
+        out = {"rows": rows, "parent": bool(parent)}
+        self._layouts_cache = (time.time(), out)
+        return out
 
     def _farm_alerts(self) -> None:
         """เครื่องแม่: เครื่องลูกเงียบเกิน OFFLINE_ALERT / ประกาศว่ามีการ์ดหลุด → แจ้ง Telegram (ครั้งเดียวต่อเหตุการณ์)"""
@@ -1414,6 +1500,8 @@ class Handler(BaseHTTPRequestHandler):
         s = STATE
         if path == "/api/state":
             return self._json(s.snapshot())
+        if path == "/api/farm/layouts":
+            return self._json(s.farm_layouts())
         if path == "/api/farm":
             farm = getattr(s, "farm", None)
             return self._json(farm.table() if farm else {"rows": [], "listening": False, "error": "ปิดฟาร์มอยู่"})
@@ -1517,6 +1605,8 @@ class Handler(BaseHTTPRequestHandler):
                     s.stop_mining()
                 elif path == "/api/miner/restart":
                     s.restart_mining()
+                elif path == "/api/farm/forget_slot":
+                    s.forget_slot(str(body.get("rig") or ""), str(body.get("bus") or ""))
                 elif path == "/api/gpu/identify":
                     s.identify_start(str(body.get("bus") or ""))
                 elif path == "/api/gpu/role":

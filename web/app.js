@@ -47,6 +47,7 @@ $('#tabs').addEventListener('click', e => {
   currentTab = b.dataset.tab;
   $$('#tabs button').forEach(x => x.classList.toggle('active', x === b));
   $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + currentTab));
+  if (currentTab === 'overview') loadFarmLayouts();
   if (currentTab === 'fs') loadFs();
   if (currentTab === 'wallets') loadWallets();
   if (['oc', 'wd', 'settings'].includes(currentTab)) loadConfig();
@@ -124,24 +125,19 @@ function render() {
 }
 
 // แผนผังการ์ด (31/12/2026): เรียงตาม PCI bus = ช่องจาก CPU ออกไป · ใบที่หลุดยังอยู่ในช่องเดิมเป็นสีแดง
-function renderLayout(s) {
-  const L = s.layout || [], box = $('#slots');
-  if (!box) return;
-  const lost = L.filter(g => g.lost).length, hot = L.filter(g => !g.lost && g.temp >= 80).length;
-  const info = $('#layoutInfo');
-  info.textContent = lost ? `⚠ การ์ดหลุด ${lost} ใบ` : hot ? `ร้อน ≥80° ${hot} ใบ` : L.length ? `${L.length} ใบ · ปกติ` : '';
-  info.className = lost ? 'bad' : hot ? 't-warm' : 'muted';
-  const canFind = (s.rig.platform || 'windows') !== 'windows' && s.rig.admin;
-  const finding = s.identify && s.identify.left > 0 ? s.identify : null;
-  box.innerHTML = L.length ? L.map((g, i) => {
+// ช่องการ์ดหนึ่งเครื่อง → HTML (ใช้ทั้งเครื่องนี้และทุกเครื่องในฟาร์ม) · rig = farm id ของเครื่องลูก ('' = เครื่องนี้)
+function slotsHtml(L, o) {
+  const finding = o.identify && o.identify.left > 0 ? o.identify : null;
+  return L.length ? L.map((g, i) => {
     const cls = g.lost ? 'lost' : g.temp >= 80 ? 'hot' : '';
     const me = finding && finding.bus === g.bus;
     const body = g.lost
-      ? `<div class="slot-state">หลุด</div><div class="slot-why" title="${esc(g.why)}">${esc(g.why || 'nvidia-smi ติดต่อการ์ดใบนี้ไม่ได้')}</div>`
+      ? `<div class="slot-state">${g.missing ? 'ไม่พบ' : 'หลุด'}</div><div class="slot-why" title="${esc(g.why)}">${esc(g.why || 'nvidia-smi ติดต่อการ์ดใบนี้ไม่ได้')}</div>`
+        + (g.missing && o.rig ? `<button class="btn small" data-forget="${esc(g.bus)}" data-rig="${esc(o.rig)}" title="กดเมื่อถอดการ์ดใบนี้ออกจากเครื่องแล้วโดยตั้งใจ">ลืมใบนี้ (ถอดออกแล้ว)</button>` : '')
       : `<div class="slot-stats"><span class="${tclass(g.temp)}">${n0(g.temp)}°</span><span>พัดลม ${n0(g.fan)}%</span><span>${n0(g.power)} W</span></div>`
-        + `<div class="slot-hr">${s.miner.running && g.role !== 'ai' && g.hashrate ? fmtHash(g.hashrate) : '—'}</div>`;
-    const find = canFind && !g.lost
-      ? `<button class="btn small" data-find="${esc(g.bus)}"${finding ? ' disabled' : ''}>${me ? `🌀 กำลังหมุน… ${finding.left} วิ` : '🔍 หาการ์ดใบนี้'}</button>` : '';
+        + `<div class="slot-hr">${o.running && g.role !== 'ai' && g.hashrate ? fmtHash(g.hashrate) : '—'}</div>`;
+    const find = o.canFind && !g.lost
+      ? `<button class="btn small" data-find="${esc(g.bus)}" data-rig="${esc(o.rig || '')}"${finding ? ' disabled' : ''}>${me ? `🌀 กำลังหมุน… ${finding.left} วิ` : '🔍 หาการ์ดใบนี้'}</button>` : '';
     return `<div class="slot ${cls}${me ? ' finding' : ''}">
       <div class="slot-pos"><span>ช่อง ${i + 1}</span><span>${i === 0 ? 'ใกล้ CPU' : i === L.length - 1 ? 'ไกล CPU' : ''}</span></div>
       <div class="slot-fans" aria-hidden="true"><i></i><i></i></div>
@@ -150,11 +146,61 @@ function renderLayout(s) {
       ${body}${find}</div>`;
   }).join('') : '<div class="muted">ไม่พบ GPU NVIDIA</div>';
 }
+const layoutSummary = L => {
+  const lost = L.filter(g => g.lost).length, hot = L.filter(g => !g.lost && g.temp >= 80).length;
+  return lost ? ['bad', `⚠ การ์ดหลุด ${lost} ใบ`] : hot ? ['t-warm', `ร้อน ≥80° ${hot} ใบ`] : L.length ? ['muted', `${L.length} ใบ · ปกติ`] : ['muted', ''];
+};
+// แผนผังการ์ด (31/12/2026): เรียงตาม PCI bus = ช่องจาก CPU ออกไป · ใบที่หลุดยังอยู่ในช่องเดิมเป็นสีแดง
+function renderLayout(s) {
+  const L = s.layout || [], box = $('#slots');
+  if (!box) return;
+  const [c, t] = layoutSummary(L), info = $('#layoutInfo');
+  info.textContent = t; info.className = c;
+  box.innerHTML = slotsHtml(L, { canFind: (s.rig.platform || 'windows') !== 'windows' && s.rig.admin,
+    identify: s.identify, running: s.miner.running, rig: '' });
+}
+// แผนผังทุกเครื่องในฟาร์ม (เฉพาะหน้าเครื่องแม่ · ถามทุก 10 วิ ตอนเปิดแท็บภาพรวม)
+const FARM_STATE_TXT = { mining: ['on', 'กำลังขุด'], waiting: ['wait', 'พักขุด'], stopped: ['off', 'หยุด'], hot: ['off', 'ร้อนเกิน · หยุด'], no_fs: ['off', 'ยังไม่เลือก flight sheet'] };
+async function loadFarmLayouts() {
+  const panel = $('#farmLayoutPanel');
+  if (!panel || RIG_VIEW || currentTab !== 'overview') return;
+  let j;
+  try { j = await api('/api/farm/layouts'); } catch { return; }
+  const others = (j.rows || []).filter(r => !r.self);
+  panel.hidden = !others.length;
+  if (!others.length) return;
+  const lostRigs = others.filter(r => (r.layout || []).some(g => g.lost)).length;
+  $('#farmLayoutInfo').textContent = `${others.length} เครื่อง` + (lostRigs ? ` · มีการ์ดหลุด ${lostRigs} เครื่อง` : '');
+  $('#farmLayoutInfo').className = lostRigs ? 'bad' : 'muted';
+  $('#farmLayouts').innerHTML = others.map(r => {
+    const [bc, bt] = !r.online ? ['off', 'ออฟไลน์'] : (FARM_STATE_TXT[r.state] || ['off', r.state || '—']);
+    const [sc, st] = layoutSummary(r.layout || []);
+    const url = `${ROOT}rig/${encodeURIComponent(r.id)}/`;
+    return `<div class="rigmap">
+      <div class="rigmap-h"><a href="${esc(url)}" class="rigmap-name">${esc(r.worker)}</a><span class="badge ${bc}">${esc(bt)}</span>
+        <span class="muted small">${esc(r.ip)} · ${esc(r.platform === 'usb' ? 'แฟลช' : r.platform || '')}</span><span class="${sc} small">${esc(st)}</span>
+        ${r.old ? (r.ver ? '<span class="chip bad small" title="โปรแกรมรุ่นนี้ยังไม่ส่งการ์ดที่หลุด/ปุ่มหาการ์ด — กด ⬆ ในแท็บฟาร์มเพื่ออัปเดต">⬆ โปรแกรมรุ่นเก่า · อัปเดตในแท็บฟาร์ม</span>'
+          : '<span class="chip bad small" title="แฟลชรุ่นนี้ไม่มีระบบอัปเดตจากเครื่องแม่ — เขียนแฟลชรุ่นใหม่ 1 ครั้ง">📀 แฟลชรุ่นเก่า · ต้องเขียนแฟลชใหม่</span>') : ''}
+        <a href="${esc(url)}" class="rigmap-open small">เปิดหน้าเครื่อง →</a></div>
+      ${r.error ? `<div class="alert warn rigmap-err">${esc(r.error)}</div>` : `<div class="slots">${slotsHtml(r.layout || [], { canFind: r.can_find, identify: r.identify, running: r.running, rig: r.id })}</div>`}
+    </div>`;
+  }).join('');
+}
+document.addEventListener('click', async e => {
+  const f = e.target.closest('[data-forget]'); if (!f) return;
+  f.disabled = true;
+  try { await api('/api/farm/forget_slot', { rig: f.dataset.rig, bus: f.dataset.forget }); toast('ลืมการ์ดใบนี้แล้ว'); loadFarmLayouts(); }
+  catch (err) { toast(err.message, true); f.disabled = false; }
+});
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-find]'); if (!b) return;
   b.disabled = true;
-  try { await api('/api/gpu/identify', { bus: b.dataset.find }); toast('พัดลมใบนี้หมุน 100% ใบอื่นช้าสุด 30 วินาที — ดูที่เครื่องว่าใบไหนดังที่สุด'); refresh(); }
-  catch (err) { toast(err.message, true); b.disabled = false; }
+  const pre = b.dataset.rig ? `rig/${b.dataset.rig}/` : '';
+  try {
+    await api(`${pre}api/gpu/identify`, { bus: b.dataset.find });
+    toast('พัดลมใบนี้หมุน 100% ใบอื่นช้าสุด 30 วินาที — ดูที่เครื่องว่าใบไหนดังที่สุด');
+    pre ? setTimeout(loadFarmLayouts, 1500) : refresh();
+  } catch (err) { toast(err.message, true); b.disabled = false; }
 });
 document.addEventListener('click', e => {   // ป้าย "การ์ดหลุด" ของเครื่องนี้ในแท็บฟาร์ม → ไปที่แผนผังการ์ด
   const a = e.target.closest('[data-goto]'); if (!a) return;
@@ -745,6 +791,7 @@ $('#poolBest').onclick = async () => {
 
 setInterval(refresh, 3000);
 setInterval(loadFarm, 5000);
+setInterval(loadFarmLayouts, 10000); setTimeout(loadFarmLayouts, 1200);
 setInterval(() => { if (currentTab === 'overview') drawChart(); }, 15000);
 setInterval(() => { if (currentTab === 'log') loadLog(); }, 2000);
 addEventListener('resize', drawChart);
