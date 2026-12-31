@@ -109,6 +109,23 @@ class Miner:
         self.download_state = {"busy": False, "msg": ""}
         self.gpu_ids: list[int] | None = None  # การ์ดที่สั่งขุดอยู่ (None = ทุกใบ)
         self._devices: dict[str, int] | None = None
+        # 31/12/2026: การ์ดหลุด 1 ใบ → SRBMiner ปิดตัวทันทีตอนเตรียมการ์ด (exit 1) ทั้งเครื่องไม่ขุด
+        # → ระบุ UUID ของใบที่ยังดีใน CUDA_VISIBLE_DEVICES (ไดรเวอร์ NVIDIA ใช้กับ OpenCL ด้วย) · None = เห็นทุกใบตามเดิม
+        self.visible: list[str] | None = None
+
+    def env(self) -> dict | None:
+        if not self.visible:
+            return None
+        return {**os.environ, "CUDA_VISIBLE_DEVICES": ",".join(self.visible)}
+
+    def set_visible(self, uuids: list[str] | None) -> bool:
+        """เปลี่ยนชุดการ์ดที่ miner มองเห็น · คืน True ถ้าเปลี่ยนจริง (ผู้เรียกต้องเริ่ม miner ใหม่)"""
+        uuids = sorted(uuids) if uuids else None
+        if uuids == self.visible:
+            return False
+        self.visible = uuids
+        self._devices = None   # เลขการ์ดของ SRBMiner เปลี่ยนตามชุดที่มองเห็น → ถามใหม่
+        return True
 
     # ---------- เลือกการ์ด ----------
     def list_devices(self, refresh: bool = False) -> dict[str, int]:
@@ -122,7 +139,7 @@ class Miner:
             import re
             try:
                 out = subprocess.run([str(exe), "--list-devices"], cwd=str(exe.parent), capture_output=True,
-                                     timeout=60, creationflags=NO_WINDOW).stdout.decode("utf-8", "replace")
+                                     timeout=60, creationflags=NO_WINDOW, env=self.env()).stdout.decode("utf-8", "replace")
                 for m in re.finditer(r"GPU(\d+)\s+\[[^\]]*\]\[\d+\]\s+\[([0-9a-fA-F:.]+)\]", out):
                     found[bus_key(m.group(2))] = int(m.group(1))
             except Exception:  # noqa: BLE001
@@ -328,11 +345,12 @@ class Miner:
             self.gpu_ids = gpu_ids
             self.cmdline = cmd
             shown = subprocess.list2cmdline(cmd) if WINDOWS else shlex.join(cmd)
-            self.lines.append(f"[{time.strftime('%H:%M:%S')}] > {shown}")
+            self.lines.append(f"[{time.strftime('%H:%M:%S')}] > {shown}"
+                              + (f"  (CUDA_VISIBLE_DEVICES = {len(self.visible)} ใบที่ยังดี)" if self.visible else ""))
             try:
                 self.proc = subprocess.Popen(
                     cmd, cwd=str(Path(cmd[0]).parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                    stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, env=self.env(),
                     start_new_session=not WINDOWS,  # Linux: แยกกลุ่มโปรเซส → หยุดได้ทั้งกลุ่ม
                 )
             except OSError as e:

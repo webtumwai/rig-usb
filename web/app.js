@@ -554,7 +554,7 @@ async function loadFarm() {
     const tuneRow = t && (t.running || t.result) ? `<tr class="tune"><td colspan="11">✨ ${esc(t.phase || '')}${t.running ? ` · ${Math.round((t.progress || 0) * 100)}%` : ''}</td></tr>` : '';
     return `<tr class="${r.online ? '' : 'offline'}">
       <td class="wk">${url ? `<a href="${esc(url)}">${name}</a>` : name}${r.self ? '<span class="me">เครื่องนี้</span>' : ''}${chip}${verChip}<span class="pl">${esc(PLAT[r.platform] || r.platform || '')}${r.ip ? ' · ' + esc(r.ip) : ''}</span></td>
-      <td class="st"><span class="badge ${cls}">${label}</span></td>
+      <td class="st"><span class="badge ${cls}">${label}</span>${(r.lost || []).length && r.online ? `<span class="chip bad" title="${esc(r.lost.join(' · '))} — ขุดต่อด้วยใบที่เหลือแล้ว · รีบูต/เช็ค riser">⚠ การ์ดหลุด ${r.lost.length}</span>` : ''}</td>
       <td class="r hr" data-l="Hashrate">${r.running && r.online ? fmtHash(r.hashrate) : '—'}</td>
       <td data-l="เหรียญ">${esc([r.coin, r.algo].filter(Boolean).join(' · ') || '—')}</td>
       <td class="r" data-l="GPU">${r.gpus ?? '—'}</td>

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """nvidia-smi ปลอม (การ์ด 2 ใบ) — ทดสอบหน้าเว็บบน CI ที่ไม่มี GPU"""
+import os
 import random
 import sys
 
@@ -7,9 +8,13 @@ args = sys.argv[1:]
 q = next((a for a in args if a.startswith("--query-gpu=")), None)
 if q:
     rows = [
-        ["0", "NVIDIA GeForce RTX 3090", "00000000:05:00.0", "61", "72", "262.4", "265.00", "350.00", "100.00", "400.00", "1650", "5001", "100", "2100", "24576", "580.95.05"],
-        ["1", "NVIDIA GeForce RTX 3060", "00000000:07:00.0", "58", "65", "118.9", "120.00", "170.00", "100.00", "212.00", "1650", "7001", "100", "1500", "12288", "580.95.05"],
+        ["0", "NVIDIA GeForce RTX 3090", "00000000:05:00.0", "61", "72", "262.4", "265.00", "350.00", "100.00", "400.00", "1650", "5001", "100", "2100", "24576", "580.95.05", "GPU-fake-3090-0000"],
+        ["1", "NVIDIA GeForce RTX 3060", "00000000:07:00.0", "58", "65", "118.9", "120.00", "170.00", "100.00", "212.00", "1650", "7001", "100", "1500", "12288", "580.95.05", "GPU-fake-3060-0001"],
     ]
+    # 31/12/2026: มีไฟล์ $FAKE_GPU_LOST = จำลองการ์ดใบที่ 2 หลุด (Xid 79) แบบที่ nvidia-smi บน Linux แสดงจริง
+    if os.environ.get("FAKE_GPU_LOST") and os.path.exists(os.environ["FAKE_GPU_LOST"]):
+        rows = rows[:1]
+        print("Unable to determine the device handle for gpu 0000:07:00.0: Unknown Error")
     for r in rows:
         r[3] = str(int(r[3]) + random.randint(-1, 1))
         print(", ".join(r))

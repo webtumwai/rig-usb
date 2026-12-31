@@ -26,7 +26,7 @@ from . import gpu as gpumod
 from . import hiveconf, oc_presets, oc_task
 from . import plat
 from . import farmctl
-from .farm import Farm
+from .farm import OFFLINE_AFTER as FARM_OFFLINE_AFTER, Farm
 from .plat import USB, WINDOWS
 from .miner import Miner, bus_key, clean_extra, migrate_flight_sheet, version_from_url
 
@@ -52,10 +52,12 @@ UNITS = {"H": 1, "kH": 1e3, "MH": 1e6, "GH": 1e9}
 # auto = แบ่งเวลา: ขุดตอน AI ว่าง · Create-ai เริ่มงาน → หยุดขุดทันที · AI ว่างครบ RESUME_DELAY → ขุดต่อ
 ROLES = {"mine": "⛏️ ขุด", "ai": "🤖 AI", "auto": "🔁 แบ่งเวลา"}
 ROLES_FILE = DATA / "gpu_roles.json"  # Create-ai อ่านไฟล์นี้ (แสดงเฉพาะการ์ด ai/auto ให้เลือก)
-CREATE_AI = Path(os.environ.get("CREATE_AI_DIR", r"C:\TM_Code\Create-ai" if WINDOWS else "/nonexistent/create-ai"))
+CREATE_AI = Path(os.environ.get("CREATE_AI_DIR", r"E:\TM_Code\Create-ai" if WINDOWS else "/nonexistent/create-ai"))
 COMFY_QUEUE = "http://127.0.0.1:8188/queue"  # (เดิม · คงไว้ให้โค้ดอื่นที่อ้างถึง)
 COMFY_PORTS = range(8188, 8196)  # ComfyUI ของ Create-ai: การ์ด N = พอร์ต 8188+N (รองรับสูงสุด 8 การ์ด)
 JOB_STALE = 600  # วินาทีที่งาน Create-ai ไม่มีความคืบหน้าแล้วถือว่าค้าง (ปล่อยการ์ดให้ขุด)
+LOST_RETRY = 120     # วินาที: มีการ์ดหลุดแล้ว miner ปิดตัว → ลองเริ่มใหม่ด้วยใบที่เหลือทุกเท่านี้ (แม้ปิด watchdog ไว้)
+OFFLINE_ALERT = 300  # วินาที: เครื่องลูกเงียบนานเท่านี้ → แจ้ง Telegram (เครื่องแม่เท่านั้น)
 RESUME_DELAY = 60  # วินาทีที่ AI ต้องว่างต่อเนื่องก่อนกลับมาขุด (งาน AI มีช่วงเว้นสั้นๆ ระหว่างขั้น)
 
 
@@ -115,9 +117,10 @@ def ai_busy() -> str:
 
 # ---- 26/12/2026 (เจ้าของ): พักขุดเฉพาะการ์ดที่ AI ใช้จริง — เดิม ai_busy() ตอบรวมทั้งเครื่อง → การ์ด auto หยุดทุกใบ
 # แม้งานใช้การ์ดใบเดียว (เช่น คลิปปักตะกร้าใช้ 3060 Ti แต่ 3090 + 3060 สองใบว่างก็ไม่ขุด)
-GPU_ROLES_FILE = Path(r"C:\TM_Code\gpu_roles.json" if WINDOWS else "/nonexistent/gpu_roles.json")
+GPU_ROLES_FILE = Path(r"E:\TM_Code\gpu_roles.json" if WINDOWS else "/nonexistent/gpu_roles.json")
 CREATE_AI_ROLES = ("big", "helper")   # การ์ดของงาน Create-ai (วิดีโอ 3090 · ตรวจ/พากย์ 3060 Ti) — จองตอนมีงาน/ถือ gpu_hold
 AI_PROCESS_NAMES = ("blender.exe", "ffmpeg")   # โปรแกรม AI/เรนเดอร์ที่ใช้การ์ดตรงๆ (นอก ComfyUI)
+GPU_HOLDS = Path(r"E:\TM_Code\gpu_holds" if WINDOWS else "/nonexistent/gpu_holds")  # ใบจองรายการ์ด (31/12)
 
 
 def _smi(args: list[str]) -> list[list[str]]:
@@ -176,6 +179,15 @@ def ai_busy_buses() -> tuple[set, str]:
         except (OSError, ValueError):
             busy.update(by_index.values())   # อ่านตารางหน้าที่ไม่ได้ → ปลอดภัยไว้ก่อน: จองทุกใบ
         why.append(job)
+    # 31/12/2026: ใบจองรายการ์ดของโปรเจกต์อื่น (เช่น car-train) · E:\TM_Code\gpu_holds\<ชื่อ>.json
+    # {"uuid": ..., "until": epoch, "what": ..., "pid": ...} · หมดอายุ/โปรเซสตาย = ไม่นับ → กลับไปขุด
+    for f in GPU_HOLDS.glob("*.json") if GPU_HOLDS.is_dir() else ():
+        try:
+            h = json.loads(f.read_text(encoding="utf-8"))
+            if float(h.get("until") or 0) > time.time() and (not h.get("pid") or _pid_alive(h.get("pid")))                     and h.get("uuid") in by_uuid:
+                busy.add(by_uuid[h["uuid"]]); why.append(f"{f.stem}: {h.get('what') or 'ใช้การ์ดจอ'}")
+        except (OSError, ValueError, TypeError):
+            continue
     for r in _smi(["--query-compute-apps=gpu_bus_id,pid,process_name"]):
         if len(r) < 3:
             continue
@@ -253,6 +265,12 @@ class State:
         self.ai_buses = set()
         self.oc_reset_for_ai = False  # คืนค่า OC ให้ AI แล้ว → ตอนกลับมาขุดต้องใส่ OC ใหม่
         self.gpus_seen = False
+        self.lost: dict[str, str] = {}        # การ์ดที่หลุดอยู่ตอนนี้ {bus: ข้อความจาก nvidia-smi}
+        self.gpu_names: dict[str, str] = {}   # ชื่อการ์ดตาม bus ที่เคยเห็น (ใบที่หลุดไม่มีชื่อใน nvidia-smi แล้ว)
+        self.lost_try = 0.0
+        self.notified: dict[str, float] = {}
+        self.peer_alert: dict[str, dict] = {}
+        self.last_farm_alert = 0.0
         self._import_hive_flightsheet()
         if any([migrate_flight_sheet(f) for f in self.flightsheets if f.get("miner") == "srbminer"]):
             self.save_fs()
@@ -554,7 +572,122 @@ class State:
 
     def event(self, level: str, msg: str):
         self.events.appendleft({"t": time.time(), "level": level, "msg": msg})
-        print(f"[{level}] {msg}", flush=True)
+        # 31/12/2026: 14:51 ดิสก์ E: หลุดชั่วคราว → stdout ของโปรแกรมเขียนไม่ได้ → print โยน error ใส่ผู้เรียก
+        # ฟาร์มเลยบันทึก "กลับมาออนไลน์" ทุก 10 วิแต่ไม่อัปเดตตาราง (ค้างข้อมูลเก่า 1 ชม.) → print พังต้องไม่ลามไปที่อื่น
+        try:
+            print(f"[{level}] {msg}", flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---------- แจ้งเตือน Telegram (เครื่องแม่ Windows ผ่านระบบ dual-brain ของ Create-ai) ----------
+    def notify(self, key: str, msg: str, cooldown: float = 1800) -> None:
+        """ส่งข้อความเข้า Telegram เจ้าของ (เบื้องหลัง ไม่บล็อก loop) · key เดิมภายใน cooldown วินาที = ไม่ส่งซ้ำ
+        เครื่องแฟลชไม่มี token → เครื่องแม่เป็นคนแจ้งแทน (ดู _farm_alerts)"""
+        if not WINDOWS or not getattr(self, "parent", None):
+            return
+        now = time.time()
+        if cooldown and now - self.notified.get(key, 0.0) < cooldown:
+            return
+        self.notified[key] = now
+        text = f"⛏️ ระบบขุด {time.strftime('%d/%m %H:%M')}\n{msg}"
+
+        def send():
+            tmp = DATA / f"_tg_{uuid.uuid4().hex[:8]}.txt"
+            try:
+                tmp.write_text(text, encoding="utf-8")
+                code = ("import sys;sys.path.insert(0,sys.argv[1]);sys.stdout.reconfigure(encoding='utf-8');"
+                        "import dual_brain as d;print(d.telegram(open(sys.argv[2],encoding='utf-8').read()))")
+                r = subprocess.run([sys.executable, "-I", "-c", code, str(CREATE_AI), str(tmp)], capture_output=True,
+                                   text=True, encoding="utf-8", errors="replace", timeout=120,
+                                   creationflags=plat.NO_WINDOW)
+                ok = "True" in (r.stdout or "")
+                self.event("info" if ok else "warn", "แจ้ง Telegram แล้ว" if ok else
+                           f"แจ้ง Telegram ไม่สำเร็จ: {(r.stderr or r.stdout or '').strip()[-160:]}")
+            except Exception as e:  # noqa: BLE001
+                self.event("warn", f"แจ้ง Telegram ไม่สำเร็จ: {e}")
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        threading.Thread(target=send, daemon=True).start()
+
+    # ---------- การ์ดหลุด (GPU is lost / Xid 79) ----------
+    def _lost_gpus(self) -> None:
+        """31/12/2026 (เจ้าของ): การ์ดหลุด 1 ใบ ทั้งเครื่องไม่ควรหยุดขุด → ซ่อนใบนั้นจาก miner แล้วขุดต่อด้วยใบที่เหลือ
+        + แจ้ง Telegram · การ์ดกลับมา (หลังรีบูต/ซ่อม) → ขุดครบทุกใบเหมือนเดิมเอง"""
+        for g in self.gpus:
+            self.gpu_names[bus_key(g.get("pci_bus_id"))] = str(g.get("name", "")).replace("NVIDIA GeForce ", "")
+        lost = dict(gpumod.LOST) if not getattr(self, "gpus_fail", 0) else self.lost  # อ่านไม่ได้รอบนี้ = ใช้ค่าเดิม
+        prev, self.lost = self.lost, lost
+        new, back = sorted(set(lost) - set(prev)), sorted(set(prev) - set(lost))
+        label = lambda b: f"{self.gpu_names.get(b) or 'การ์ด'} (PCI {b})"  # noqa: E731
+        if new:
+            names = ", ".join(label(b) for b in new)
+            self.event("danger", f"การ์ดหลุด: {names} — {lost[new[0]]} · ขุดต่อด้วย {len(self.gpus)} ใบที่เหลือ")
+            self.notify("lost:" + ",".join(new),
+                        f"🔴 {self.worker()}: การ์ดหลุด {names}\nnvidia-smi: {lost[new[0]]}\n"
+                        f"ระบบขุดต่อด้วย {len(self.gpus)} ใบที่เหลือให้แล้ว\n"
+                        "👉 รีบูตเครื่อง · ถ้าหลุดซ้ำให้เช็ค riser / สายไฟของใบนั้น", cooldown=3600)
+        if back:
+            self.event("info", f"การ์ดกลับมาแล้ว: {', '.join(label(b) for b in back)} — ขุดครบทุกใบ")
+            if not lost:
+                self.notify("lost-ok", f"✅ {self.worker()}: การ์ดกลับมาครบ {len(self.gpus)} ใบ — ขุดทุกใบแล้ว", cooldown=0)
+        healthy = [str(g["uuid"]) for g in self.gpus if str(g.get("uuid") or "").startswith("GPU-")]
+        if not self.miner.set_visible(healthy if lost and healthy else None):
+            # ชุดการ์ดไม่เปลี่ยน แต่ miner ตายระหว่างมีการ์ดหลุด (watchdog อาจปิดอยู่) → ลองใหม่เป็นระยะ
+            if not (lost and self.mine_wanted and not self.miner.running and not self.role_stopped
+                    and time.time() - self.lost_try >= LOST_RETRY):
+                return
+        if not self.mine_wanted or self.critical_stop or self.autotest.get("running") or not self.active_fs():
+            return
+        self.lost_try = time.time()
+        ids, any_gpu = self.mining_targets()
+        if not any_gpu:
+            if self.miner.running:
+                self.miner.stop()
+            self.role_stopped = True
+            return
+        what = f"ซ่อนการ์ดที่หลุด ขุดด้วย {len(healthy)} ใบ" if lost else "ขุดทุกใบ"
+        try:
+            if self.miner.running:
+                self.event("restart", f"เริ่ม miner ใหม่: {what}")
+                self.miner.restart(self.resolve_fs(self.active_fs()), self.worker(), ids)
+            else:
+                self.event("start", f"เริ่มขุด: {what}")
+                self.miner.start(self.resolve_fs(self.active_fs()), self.worker(), ids)
+        except Exception as e:  # noqa: BLE001
+            self.event("danger", f"เริ่ม miner หลังการ์ดหลุดไม่ได้: {e}")
+
+    def _farm_alerts(self) -> None:
+        """เครื่องแม่: เครื่องลูกเงียบเกิน OFFLINE_ALERT / ประกาศว่ามีการ์ดหลุด → แจ้ง Telegram (ครั้งเดียวต่อเหตุการณ์)"""
+        farm = getattr(self, "farm", None)
+        if not farm or not getattr(self, "parent", None) or time.time() - self.last_farm_alert < 15:
+            return
+        self.last_farm_alert = now = time.time()
+        with farm.lock:
+            peers = [dict(p) for p in farm.peers.values()]
+        for p in peers:
+            pid, name = p["id"], p.get("worker") or p.get("ip")
+            st = self.peer_alert.setdefault(pid, {"off": False, "lost": []})
+            age = now - p["seen"]
+            if age > OFFLINE_ALERT and not st["off"]:
+                st["off"] = True
+                self.notify(f"off:{pid}", f"🔴 {name} ({p.get('ip')}) ออฟไลน์ {int(age // 60)} นาที\n"
+                            "เครื่องค้าง/ดับ/เน็ตหลุด 👉 ไปดูที่เครื่อง ถ้าจอค้างให้กดปิดค้าง 5 วิแล้วเปิดใหม่", cooldown=0)
+            elif age <= FARM_OFFLINE_AFTER and st["off"]:
+                st["off"] = False
+                self.notify(f"on:{pid}", f"✅ {name} กลับมาออนไลน์แล้ว ({p.get('state')})", cooldown=0)
+            lost = sorted(p.get("lost") or [])
+            if age <= FARM_OFFLINE_AFTER and lost != st["lost"]:
+                added = [x for x in lost if x not in st["lost"]]
+                if added:
+                    self.notify(f"plost:{pid}:{','.join(added)}",
+                                f"🔴 {name}: การ์ดหลุด {', '.join(added)}\nเครื่องนั้นขุดต่อด้วยใบที่เหลือให้แล้ว\n"
+                                "👉 รีบูตเครื่อง · ถ้าหลุดซ้ำให้เช็ค riser / สายไฟของใบนั้น", cooldown=3600)
+                elif not lost:
+                    self.notify(f"plost-ok:{pid}", f"✅ {name}: การ์ดกลับมาครบแล้ว", cooldown=0)
+                st["lost"] = lost
 
     def write_hive_wallet(self, fs: dict):
         """เขียน flight sheet ที่ใช้งานกลับเป็น wallet.conf รูปแบบ HiveOS"""
@@ -777,12 +910,14 @@ class State:
                 self._autofan()
                 self._watchdog(was_running)
                 with self.lock:
+                    self._lost_gpus()
                     self.apply_roles()
                     self.write_mining_status()
                     if not self.gpus_seen and self.gpus:
                         self.gpus_seen = True
                         self.write_roles_file()  # ชื่อ/ลำดับการ์ดล่าสุดให้ Create-ai
                 was_running = self.miner.running
+                self._farm_alerts()
             except Exception:
                 traceback.print_exc()
             time.sleep(3)
@@ -932,6 +1067,8 @@ class State:
             "uptime": time.time() - self.boot,
             "pair": farmctl.fingerprint(self.settings.get("farm_key") or ""),
             "ver": APP_VERSION,
+            # 31/12/2026: การ์ดที่หลุดอยู่ → เครื่องแม่แจ้ง Telegram แทน (เครื่องแฟลชไม่มี token)
+            "lost": [f"{self.gpu_names.get(b) or 'การ์ด'} (PCI {b})" for b in sorted(self.lost)][:8],
         }
 
     # ---------- snapshot ----------

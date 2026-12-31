@@ -16,7 +16,7 @@ cat > "$T/conf/data/wallets.json" <<'J'
 J
 echo '{"active_fs":"demo","host":"127.0.0.1","gpu_roles":{"05:00.0":"ai"}}' > "$T/conf/data/settings.json"
 export RIG_FARM_OFFLINE=15 RIG_USB=1 RIG_CONF_DIR=$T/conf RIG_HIVE_DIR=$T/conf/hive-config RIG_DATA_DIR=$T/data RIG_LOG_DIR=$T/logs \
-       RIG_MINERS_DIR=$T/miners RIG_RUN_INFO=$T/info.json RIG_NO_SYSTEM=1 PATH=$T/bin:$PATH
+       RIG_MINERS_DIR=$T/miners RIG_RUN_INFO=$T/info.json RIG_NO_SYSTEM=1 PATH=$T/bin:$PATH FAKE_GPU_LOST=$T/gpu_lost
 cd "$REPO"
 python3 -m app.usb_setup
 python3 - "$T" <<'P'
@@ -97,6 +97,41 @@ grep -q "^FARM_KEY=\"$KEY\"" "$T/conf/dashboard.conf" && echo "FARM_KEY saved to
 sleep 11
 curl -fsS -u x:citest http://127.0.0.1:8080/api/farm | python3 -c "import json,sys,hashlib;f=json.load(sys.stdin);me=[r for r in f['rows'] if r.get('self')][0];want=hashlib.sha256(b'$KEY').hexdigest()[:10];print('beacon pair',me.get('pair'),'want',want);assert me.get('pair')==want"
 curl -fsS -u x:citest http://127.0.0.1:8080/api/ai/pool?pool=sg.pearl.herominers.com:1200 | head -c 300; echo
+# 31/12/2026: การ์ดหลุด 1 ใบ (Xid 79) → miner ตาย → ต้องซ่อนใบนั้นแล้วขุดต่อด้วยใบที่เหลือ + ประกาศให้เครื่องแม่รู้
+#             การ์ดกลับมา → ขุดครบทุกใบเอง
+lost_check() {   # $1 = lost | ok
+  python3 - "$1" <<'P'
+import base64, json, sys, urllib.request
+def get(path):
+    req = urllib.request.Request("http://127.0.0.1:8080" + path,
+                                 headers={"Authorization": "Basic " + base64.b64encode(b"x:citest").decode()})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read())
+want = sys.argv[1]
+s, log, farm = get("/api/state"), get("/api/log"), get("/api/farm")
+me = [r for r in farm["rows"] if r.get("self")][0]
+lines = log if isinstance(log, list) else log.get("log") or log.get("lines") or []
+env = [l for l in lines if "CUDA_VISIBLE_DEVICES=" in l]
+last_env = env[-1].split("CUDA_VISIBLE_DEVICES=", 1)[1].strip() if env else None
+events = " | ".join(e["msg"] for e in s["events"][:15])
+print(want, "running", s["miner"]["running"], "gpus", len(s["gpus"]), "env", last_env, "lost", me.get("lost"))
+ok = s["miner"]["running"] and last_env is not None
+if want == "lost":
+    ok = ok and len(s["gpus"]) == 1 and last_env == "GPU-fake-3090-0000" and me.get("lost") and "การ์ดหลุด" in events
+else:
+    ok = ok and len(s["gpus"]) == 2 and last_env == "" and not me.get("lost") and "การ์ดกลับมา" in events
+sys.exit(0 if ok else 1)
+P
+}
+touch "$T/gpu_lost"
+pkill -f "srbminer-9.9.9/SRBMiner-MULTI" || true
+ok=0; for i in $(seq 1 20); do sleep 3; if lost_check lost; then ok=1; break; fi; done
+[ $ok = 1 ] || { echo "GPU LOST: ไม่ได้ขุดต่อด้วยใบที่เหลือ"; tail -n 40 "$T/server.log"; exit 1; }
+echo "GPU LOST OK: ซ่อนใบที่หลุดแล้วขุดต่อ"
+rm -f "$T/gpu_lost"
+ok=0; for i in $(seq 1 20); do sleep 3; if lost_check ok; then ok=1; break; fi; done
+[ $ok = 1 ] || { echo "GPU BACK: ไม่กลับมาขุดครบทุกใบ"; tail -n 40 "$T/server.log"; exit 1; }
+echo "GPU BACK OK: ขุดครบทุกใบ"
 # อัปเดตจากเครื่องแม่ (OTA): ไฟล์ดี → ติดตั้ง · Python เสีย → ปฏิเสธทั้งชุด
 python3 - "$KEY" <<'P'
 import base64, json, sys, urllib.request

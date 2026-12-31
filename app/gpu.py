@@ -14,8 +14,23 @@ from .plat import NO_WINDOW, WINDOWS
 FIELDS = [
     "index", "name", "pci.bus_id", "temperature.gpu", "fan.speed", "power.draw",
     "power.limit", "power.default_limit", "power.min_limit", "power.max_limit", "clocks.gr", "clocks.mem",
-    "utilization.gpu", "memory.used", "memory.total", "driver_version",
+    "utilization.gpu", "memory.used", "memory.total", "driver_version", "uuid",
 ]
+
+# 31/12/2026: การ์ดหลุด (Windows "GPU is lost" · Linux Xid 79 "Unknown Error") ไม่ขึ้นในผลของ nvidia-smi
+# แต่มีบรรทัด "Unable to determine the device handle for GPU0: 0000:04:00.0: GPU is lost..." แทน
+# → เก็บ PCI bus ของใบที่หลุดไว้ที่ LOST (อัปเดตทุกครั้งที่ query() อ่านได้) ให้ server ซ่อนใบนั้นจาก miner
+_LOST_RE = __import__("re").compile(
+    r"device handle for (?:gpu|GPU)\s*\d*:?\s*([0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])[^\n]*")
+LOST: dict[str, str] = {}   # {"04:00.0": "GPU is lost.  Reboot the system to recover this GPU"}
+
+
+def parse_lost(text: str) -> dict[str, str]:
+    out = {}
+    for m in _LOST_RE.finditer(text or ""):
+        bus = ":".join(m.group(1).split(":")[-2:]).lower()
+        out[bus] = m.group(0).split(m.group(1), 1)[-1].lstrip(": ").strip()[:120] or "หลุด"
+    return out
 
 
 def nvidia_smi() -> str | None:
@@ -47,13 +62,16 @@ def query() -> list[dict]:
     exe = nvidia_smi()
     if not exe:
         return []
+    global LOST
     try:
-        out = subprocess.run(
+        r = subprocess.run(
             [exe, f"--query-gpu={','.join(FIELDS)}", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW,  # 30/11: ใต้โหลดใช้ ~8 วิ
-        ).stdout
+        )
+        out = r.stdout
     except Exception:
         return []
+    LOST = parse_lost((r.stdout or "") + "\n" + (r.stderr or ""))
     gpus = []
     for line in out.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -104,7 +122,9 @@ def apply_oc(oc: dict, gpu_count: int, gpus: list[dict] | None = None) -> list[s
         except ValueError:
             return None
 
-    for i in range(gpu_count):
+    # 31/12/2026: มีการ์ดหลุด → เลข nvidia-smi ของใบที่เหลือไม่ต่อกัน (เช่น 2, 4) · ใช้เลขจริงของใบที่ยังอยู่
+    indices = sorted(int(g["index"]) for g in gpus) if gpus else list(range(gpu_count))
+    for i in indices:
         pl = per_gpu("PLIMIT", i)
         if pl:
             ok, m = _run(["-i", str(i), "-pl", str(pl)])
@@ -128,8 +148,6 @@ def apply_oc(oc: dict, gpu_count: int, gpus: list[dict] | None = None) -> list[s
         has_fan = bool(str(oc.get("FAN") or "").strip())
         for g in gpus:
             i = g["index"]
-            if i >= gpu_count and gpu_count:
-                continue
             core, mem, fan = per_gpu("CLOCK", i), per_gpu("MEM", i), per_gpu("FAN", i)
             # ช่องว่าง = คืนค่า 0 (เหมือน HiveOS) · พัดลมว่าง = auto เฉพาะเมื่อเคยตั้งไว้ (ไม่แตะถ้าไม่ได้ใช้เลย)
             log += nvml_oc.apply(g["pci_bus_id"], core or 0, mem or 0, fan if has_fan else None, f"GPU{i}")

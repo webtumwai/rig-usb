@@ -109,17 +109,18 @@ class Farm:
             "power": _num(j.get("power")), "accepted": int(_num(j.get("accepted"))),
             "rejected": int(_num(j.get("rejected"))), "mining_for": _num(j.get("mining_for")),
             "uptime": _num(j.get("uptime")), "pair": _txt(j.get("pair"), 16), "ver": _txt(j.get("ver"), 16), "seen": time.time(),
+            "lost": [_txt(x, 48) for x in j.get("lost")[:8]] if isinstance(j.get("lost"), list) else [],
         }
         with self.lock:
             old = self.peers.get(pid)
             if old is None and len(self.peers) >= MAX_PEERS:
                 return
-            if old and time.time() - old["seen"] > OFFLINE_AFTER:
+            peer["offline_noted"] = False
+            self.peers[pid] = peer   # 31/12/2026: อัปเดตตารางก่อนแจ้ง event (event พัง = ตารางต้องไม่ค้าง)
+            if old and peer["seen"] - old["seen"] > OFFLINE_AFTER:
                 self.on_event("info", f"ฟาร์ม: {peer['worker'] or ip} กลับมาออนไลน์")
             elif old is None:
                 self.on_event("info", f"ฟาร์ม: พบเครื่อง {peer['worker'] or ip} ({ip})")
-            peer["offline_noted"] = False
-            self.peers[pid] = peer
 
     # ---------- ตาราง ----------
     def table(self) -> dict:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SRBMiner ปลอม — ตอบ API พอร์ต 21550 แบบเดียวกับของจริง ไว้ทดสอบหน้าเว็บบน CI (ไม่ขุดจริง)"""
 import json
+import os
 import sys
 import threading
 import time
@@ -31,6 +32,12 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+# 31/12/2026: การ์ดหลุดแล้วยังเห็นทุกใบ = ปิดตัวทันที (exit 1) เหมือน SRBMiner จริงบน Ergo2
+lost = os.environ.get("FAKE_GPU_LOST")
+if lost and os.path.exists(lost) and not os.environ.get("CUDA_VISIBLE_DEVICES"):
+    print("Error CL_UNKNOWN_ERROR when getting number of OpenCL platforms", flush=True)
+    sys.exit(1)
+print(f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '')}", flush=True)
 threading.Thread(target=HTTPServer(("127.0.0.1", 21550), H).serve_forever, daemon=True).start()
 print(f"SRBMiner-MULTI 9.9.9-fake  algo {algo}  pool {pool}", flush=True)
 while True:
