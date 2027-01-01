@@ -1264,6 +1264,30 @@ class State:
             # 31/12/2026 (Keekimaru จริง): เปิดเครื่องใหม่ 4 ใบไต่จาก 60 → 85°C ใน 30 วิ ลดทีละ 10 W ไม่ทัน → ใกล้จุดตัดลดแรงกว่า
             new = int(max(lo, pl - (HEAT_STEP_HOT if t >= crit - 1 else HEAT_STEP)))
             if new >= pl:
+                # 01/01/2027 (Saiwasun ใบ …a13af6130e9f): power limit ชนค่าต่ำสุดของการ์ดแล้ว (3060 Ti 100 W / 2060 125 W) ยังร้อน
+                # → ลดความเร็ว core ที่ล็อกไว้ลงทีละ 100 MHz (ไม่ต่ำกว่า 900) แล้วจำลงโปรไฟล์
+                clk = int(g.get("clocks_gr") or 0)
+                if clk <= 1000:
+                    continue
+                newc = max(900, (clk - 100) // 25 * 25)
+                last[i] = time.time()
+                ok, msg = gpumod._run(["-i", str(i), "-lgc", f"0,{newc}"])
+                if not ok:
+                    self.event("warn", f"ลด core GPU{i} ไม่สำเร็จ: {msg[:120]}")
+                    continue
+                self.event("oc", f"GPU{i} ร้อน {t:.0f}°C · power limit ต่ำสุดแล้ว → ล็อก core {clk} → {newc} MHz")
+                prof = next((x for x in self.oc_profiles if x["id"] == self.settings.get("oc_applied")), None)
+                if prof is not None:
+                    n = max(len(self.gpus), i + 1)
+                    vals = str(prof.get("LCLOCK") or "").split()
+                    vals = (vals + [vals[-1] if vals else "0"] * n)[:n] if len(vals) < n else vals
+                    vals[i] = str(newc)
+                    prof["LCLOCK"] = " ".join(vals)
+                    self.save_oc_profiles()
+                    try:
+                        hiveconf.write_conf(HIVE / "nvidia-oc.conf", {"LCLOCK": prof["LCLOCK"]})
+                    except OSError:
+                        pass
                 continue
             last[i] = time.time()
             ok, msg = gpumod._run(["-i", str(i), "-pl", str(new)])
