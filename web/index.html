@@ -213,6 +213,7 @@
       <div class="card"><div class="label">กำลังขุด</div><div class="big t-ok" id="fmMining">—</div><div class="sub" id="fmHash">—</div></div>
       <div class="card"><div class="label">หยุด / รอ</div><div class="big t-warm" id="fmStopped">—</div><div class="sub">กดชื่อเครื่องเพื่อเปิดหน้าของเครื่องนั้น</div></div>
       <div class="card"><div class="label">ออฟไลน์</div><div class="big t-hot" id="fmOffline">—</div><div class="sub" id="fmPower">—</div></div>
+      <div class="card"><div class="label">การ์ดจอทำงาน</div><div class="big" id="fmGpuWork">—</div><div class="sub" id="fmGpuNote">—</div></div>
     </div>
     <div class="panel" id="fmEarn">
       <div class="panel-h"><span>💰 สรุปรายได้ฟาร์ม (ประมาณ / เดือน)</span><span class="muted" id="feInfo"></span></div>
@@ -223,7 +224,7 @@
         <div class="card"><div class="label">กำไร / เดือน</div><div class="big" id="feProfit">—</div><div class="sub" id="feDay">—</div></div>
       </div>
       <div class="table-wrap"><table class="list farm">
-        <thead><tr><th>เครื่อง</th><th class="r">Hashrate</th><th class="r">ไฟ (ที่ปลั๊ก)</th><th class="r">เหรียญ / เดือน</th><th class="r">รายได้</th><th class="r">ค่าไฟ</th><th class="r">กำไร</th></tr></thead>
+        <thead><tr><th>เครื่อง</th><th class="r">การ์ดทำงาน</th><th class="r">Hashrate</th><th class="r">ไฟ (ที่ปลั๊ก)</th><th class="r">เหรียญ / เดือน</th><th class="r">รายได้</th><th class="r">ค่าไฟ</th><th class="r">กำไร</th></tr></thead>
         <tbody id="feRows"></tbody></table></div>
       <form class="form" id="feForm">
         <label>ค่าไฟ บาท/หน่วย<input name="kwh_thb" type="number" step="0.01" min="0.1" value="5"></label>

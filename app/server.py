@@ -1453,6 +1453,8 @@ class State:
             "running": mi.running, "state": state, "hashrate": st["total"] if mi.running else 0.0,
             "algo": st.get("algo") or fs.get("algo") or "", "coin": fs.get("coin") or "",
             "gpus": len(self.gpus), "max_temp": max(temps) if temps else None,
+            # 02/01/2027: จำนวนการ์ดที่กำลังขุดจริง (แบ่งเวลากับ AI = บางใบพัก) → ช่อง "การ์ดจอทำงาน" ในแท็บฟาร์ม
+            "mining_gpus": (len(mi.gpu_ids) if mi.gpu_ids is not None else len(self.gpus)) if mi.running else 0,
             "power": round(sum((g.get("power_draw") or 0) for g in self.gpus), 1),
             "accepted": st["accepted"], "rejected": st["rejected"],
             "mining_for": time.time() - mi.started_at if mi.running and mi.started_at else 0,

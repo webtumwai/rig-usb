@@ -592,7 +592,10 @@ def farm_earnings(rows: list[dict], fs_pools: dict[str, str], kwh_thb: float, ov
         row = {"id": r.get("id"), "worker": r.get("worker"), "coin": r.get("coin") or "", "algo": r.get("algo") or "",
                "hashrate": float(r.get("hashrate") or 0) if r.get("running") else 0.0, "watts": round(w, 1),
                "kwh_month": round(kwh, 1), "power_thb": round(kwh * kwh_thb, 2), "coins_month": 0.0,
-               "income_thb": 0.0, "note": ""}
+               "income_thb": 0.0, "note": "", "gpus": int(r.get("gpus") or 0), "lost": len(r.get("lost") or []),
+               # แฟลชรุ่นเก่าไม่ส่ง mining_gpus → ถือว่าขุดทุกใบเมื่อกำลังขุด
+               "mining_gpus": r.get("mining_gpus") if r.get("mining_gpus") is not None
+               else (int(r.get("gpus") or 0) if r.get("running") else 0)}
         coin = row["coin"].upper()
         if row["hashrate"] and coin:
             try:

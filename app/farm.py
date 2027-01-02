@@ -106,6 +106,7 @@ class Farm:
             "running": bool(j.get("running")), "state": _txt(j.get("state"), 24),
             "hashrate": _num(j.get("hashrate")), "algo": _txt(j.get("algo"), 32), "coin": _txt(j.get("coin"), 16),
             "gpus": int(_num(j.get("gpus"))), "max_temp": _num(j.get("max_temp"), None),
+            "mining_gpus": int(_num(j.get("mining_gpus"))) if j.get("mining_gpus") is not None else None,
             "power": _num(j.get("power")), "accepted": int(_num(j.get("accepted"))),
             "rejected": int(_num(j.get("rejected"))), "mining_for": _num(j.get("mining_for")),
             "uptime": _num(j.get("uptime")), "pair": _txt(j.get("pair"), 16), "ver": _txt(j.get("ver"), 16), "seen": time.time(),

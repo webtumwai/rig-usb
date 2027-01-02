@@ -725,6 +725,15 @@ async function loadFarm() {
   $('#fmHash').textContent = Object.entries(byAlgo).map(([a, h]) => `${fmtHash(h)} ${a}`).join(' · ') || '—';
   $('#fmStopped').textContent = on.length - mining.length;
   $('#fmOffline').textContent = off;
+  // 02/01/2027: การ์ดจอทำงานกี่ใบ (เครื่องออนไลน์) · พัก = ไม่ได้ขุด (AI ใช้/เครื่องหยุด) · หลุด = ไดรเวอร์ติดต่อไม่ได้
+  const gAll = on.reduce((a, r) => a + (r.gpus || 0), 0);
+  const gWork = on.reduce((a, r) => a + (r.mining_gpus ?? (r.running ? r.gpus || 0 : 0)), 0);
+  const gLost = on.reduce((a, r) => a + (r.lost || []).length, 0);
+  const gw = $('#fmGpuWork');
+  gw.textContent = `${gWork} / ${gAll + gLost} ใบ`;
+  gw.className = 'big ' + (gLost ? 't-hot' : gWork < gAll ? 't-warm' : 't-ok');
+  $('#fmGpuNote').textContent = [gAll - gWork > 0 && `พัก ${gAll - gWork} ใบ (AI ใช้/เครื่องหยุด)`, gLost && `หลุด ${gLost} ใบ`,
+    !(gAll - gWork > 0) && !gLost && 'ขุดครบทุกใบ'].filter(Boolean).join(' · ');
   $('#fmPower').textContent = `ไฟรวม ${Math.round(on.reduce((a, r) => a + (r.power || 0), 0))} W`;
   $('#fmInfo').textContent = f.listening ? `ฟังอยู่ที่พอร์ต ${f.port}` : (f.error || 'ยังไม่ได้เปิดการฟัง');
   $('#farmRows').innerHTML = rows.map(r => {
@@ -770,7 +779,8 @@ async function loadEarnings(force) {
   $('#fmEarn').hidden = false;
   const t = e.total, sym = Object.keys(e.coins)[0] || '';   // ใช้ชื่อเหรียญตาม flight sheet (PRL) ไม่ใช่ชื่อใน pool (PEARL)
   $('#feHash').textContent = Object.entries(t.hashrate).filter(([, h]) => h > 0).map(([a, h]) => `${fmtHash(h)}`).join(' · ') || '—';
-  $('#feRigs').textContent = `${e.rows.filter(r => r.hashrate > 0).length}/${e.rows.length} เครื่องกำลังขุด · ${Math.round(t.watts)} W`;
+  const gw2 = e.rows.reduce((a, r) => a + (r.mining_gpus || 0), 0), ga2 = e.rows.reduce((a, r) => a + (r.gpus || 0) + (r.lost || 0), 0);
+  $('#feRigs').textContent = `${e.rows.filter(r => r.hashrate > 0).length}/${e.rows.length} เครื่องกำลังขุด · การ์ด ${gw2}/${ga2} ใบ · ${Math.round(t.watts)} W`;
   $('#feIncome').textContent = baht(t.income_thb);
   const coinsSum = e.rows.reduce((a, r) => a + r.coins_month, 0);
   $('#feCoins').textContent = coinsSum ? `${coinsSum.toFixed(2)} ${sym}` + (Object.values(e.coins)[0] ? ` · ${sym} $${Object.values(e.coins)[0].price_usd.toFixed(2)}` : '') : '—';
@@ -780,6 +790,7 @@ async function loadEarnings(force) {
   $('#feDay').textContent = `≈ ${baht(t.profit_thb / 30)} / วัน`;
   $('#feInfo').textContent = e.usd_thb ? `1 USD = ${e.usd_thb.toFixed(2)} บาท` : (e.fx_error || '');
   $('#feRows').innerHTML = e.rows.map(r => `<tr><td class="fs-name">${esc(r.worker || '')}</td>
+    <td class="r ${r.lost ? 't-hot' : (r.mining_gpus || 0) < (r.gpus || 0) ? 't-warm' : ''}" data-l="การ์ดทำงาน">${r.mining_gpus ?? '—'} / ${(r.gpus || 0) + (r.lost || 0)}${r.lost ? ` <span class="t-hot" title="การ์ดหลุด">⚠${r.lost}</span>` : ''}</td>
     <td class="r" data-l="Hashrate">${r.hashrate ? fmtHash(r.hashrate) : '—'}</td>
     <td class="r" data-l="ไฟ">${Math.round(r.watts)} W</td>
     <td class="r" data-l="เหรียญ/เดือน">${r.coins_month ? r.coins_month.toFixed(2) + ' ' + esc(r.coin) : (r.note ? `<span class="muted">${esc(r.note)}</span>` : '—')}</td>
